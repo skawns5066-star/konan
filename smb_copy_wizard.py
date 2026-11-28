@@ -6,7 +6,8 @@
 - 모든 로그는 화면과 함께 파일(프로그램 폴더의 logs\\copy_log_YYYYMMDD.txt)에 저장된다.
 - 복사는 덮어쓰기가 아니라 교체 방식이다. 대상 PC의 같은 모델 폴더(INSPECT_SPEC은 <모델명>-NN 전부)를
   모두 삭제한 뒤 원본을 복사한다. INSPECT_SPEC은 원본의 가장 높은 번호 폴더를 대상의 <모델명>-00 으로 만든다.
-  원본 PC는 읽기만 하고 변경하지 않는다.
+  원본 PC는 가장 높은 번호 폴더를 그대로 두고, 이전 번호 폴더만
+  복사가 모두 성공한 뒤 삭제한다.
 - 안전을 위해 새 복사본을 임시 이름(.tmp_copy)으로 먼저 복사하고, 성공한 뒤에만 기존 폴더를 삭제하고
   이름을 바꾼다. 복사 도중 오류가 나면 대상의 기존 폴더는 그대로 남는다.
 - 복사/삭제 중 창을 닫으려 하면 경고한다.
@@ -375,13 +376,28 @@ class Wizard(tk.Tk):
                 text = f"{pc_label(pc)} {item}: 원본 {sname} -> 대상 {dname} ({dele})"
                 self.log("info", f"[계획] {text}")
             lines.append("- " + text)
+        # 원본 PC의 INSPECT_SPEC: 가장 높은 번호만 남기고 이전 번호 폴더는 삭제 (복사가 모두 성공한 뒤)
+        src_old, src_keep = [], None
+        used = next((x for x in plan if x[1] == "INSPECT_SPEC" and not x[4]), None)
+        if used:
+            src_keep = os.path.basename(used[2].replace("\\", os.sep))
+            try:
+                src_old = [n for n in list_revisions(inspect_dir(self.src_pc[1]), self.model)
+                           if n.lower() != src_keep.lower()]
+            except OSError as e:
+                self.log("warn", f"[경고] 원본 {pc_label(self.src_pc)} 이전 번호 폴더 목록을 읽지 못해 삭제하지 않습니다: {e}")
+        src_text = ""
+        if src_old:
+            src_text = (f"\n\n[원본 PC] {pc_label(self.src_pc)}의 INSPECT_SPEC 이전 번호 폴더를 삭제합니다 "
+                        f"({src_keep}만 남김, 복사가 모두 성공한 뒤에만 삭제):\n- {', '.join(src_old)}")
+            self.log("warn", f"[계획] 원본 이전 번호 삭제 예정 {pc_label(self.src_pc)}: {', '.join(src_old)} ({src_keep}만 남김)")
         self.answer.clear()
         self.log_queue.put(("ask", (
             "복사 계획 확인",
             "대상 PC의 기존 폴더를 모두 삭제한 뒤 원본을 복사합니다 (덮어쓰기가 아닙니다).\n"
-            "삭제한 폴더는 복구할 수 없습니다. 원본 PC는 변경되지 않습니다.\n"
+            "삭제한 폴더는 복구할 수 없습니다. 원본 폴더의 가장 높은 번호는 변경되지 않습니다.\n"
             "새 복사본이 정상 복사된 뒤에만 기존 폴더를 삭제합니다.\n\n"
-            + "\n".join(lines) + "\n\n이대로 진행할까요?")))
+            + "\n".join(lines) + src_text + "\n\n이대로 진행할까요?")))
         self.answer.wait()
         if not self.answer_yes:
             self.log("warn", "[취소] 복사 계획 확인에서 사용자가 복사를 취소했습니다.")
@@ -389,9 +405,11 @@ class Wizard(tk.Tk):
             return
 
         ok = fail = 0
+        insp_failed = False
         for pc, item, src, dst, err, old in plan:
             if err:
                 fail += 1
+                insp_failed = insp_failed or item == "INSPECT_SPEC"
                 self.log("fail", f"[실패] {item}: {pc_label(pc)} - 원인: {err}")
                 continue
             try:
@@ -402,7 +420,22 @@ class Wizard(tk.Tk):
                     self.log("ok", f"[삭제] {pc_label(pc)}: 기존 폴더 {', '.join(old)}")
             except Exception as e:  # noqa: BLE001 - 원인을 그대로 로그에 남김
                 fail += 1
+                insp_failed = insp_failed or item == "INSPECT_SPEC"
                 self.log("fail", f"[실패] {item}: {src} -> {dst} - 원인: {describe_error(e)}")
+
+        if src_old:
+            if insp_failed:
+                self.log("warn", "[삭제 건너뜀] INSPECT_SPEC 복사 실패가 있어 원본의 이전 번호 폴더를 삭제하지 않았습니다.")
+            else:
+                for name in src_old:
+                    path = os.path.join(inspect_dir(self.src_pc[1]), name)
+                    try:
+                        remove_dir(path)
+                        ok += 1
+                        self.log("ok", f"[삭제] 원본 {pc_label(self.src_pc)}: {path}")
+                    except Exception as e:  # noqa: BLE001
+                        fail += 1
+                        self.log("fail", f"[삭제 실패] 원본 {pc_label(self.src_pc)}: {path} - 원인: {describe_error(e)}")
         self.log("info", "=" * 50)
         self.log_queue.put(("done", f"완료: 성공 {ok}건, 실패 {fail}건"))
         self.log("info", f"완료: 성공 {ok}건, 실패 {fail}건")
