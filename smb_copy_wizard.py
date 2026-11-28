@@ -4,8 +4,12 @@
 표준 라이브러리(tkinter, shutil, threading)만 사용한다.
 
 - 모든 로그는 화면과 함께 파일(프로그램 폴더의 logs\\copy_log_YYYYMMDD.txt)에 저장된다.
-- INSPECT_SPEC은 원본 PC의 가장 높은 번호(<모델명>-NN) 폴더를 대상 PC의 가장 높은 번호 폴더에
-  덮어쓴다. 대상에 번호 폴더가 없으면 <모델명>-00 을 새로 만든다. 복사 전 폴더 선택을 확인받는다.
+- 복사는 덮어쓰기가 아니라 교체 방식이다. 대상 PC의 같은 모델 폴더(INSPECT_SPEC은 <모델명>-NN 전부)를
+  모두 삭제한 뒤 원본을 복사한다. INSPECT_SPEC은 원본의 가장 높은 번호 폴더를 대상의 <모델명>-00 으로 만든다.
+  원본 PC는 읽기만 하고 변경하지 않는다.
+- 안전을 위해 새 복사본을 임시 이름(.tmp_copy)으로 먼저 복사하고, 성공한 뒤에만 기존 폴더를 삭제하고
+  이름을 바꾼다. 복사 도중 오류가 나면 대상의 기존 폴더는 그대로 남는다.
+- 복사/삭제 중 창을 닫으려 하면 경고한다.
 """
 import datetime
 import os
@@ -95,6 +99,33 @@ def copy_item(src, dst):
     shutil.copytree(src, dst, dirs_exist_ok=True)
 
 
+def replace_folder(src, dst, old_names):
+    """대상 폴더를 교체: 임시 이름으로 복사 -> 기존 폴더 삭제 -> 이름 변경.
+
+    old_names: dst와 같은 상위 폴더 안에서 삭제할 폴더 이름들. 복사가 실패하면 기존 폴더는
+    그대로 남고, 삭제가 실패하면 새 복사본이 임시 이름으로 남은 채 예외가 발생한다.
+    """
+    parent = os.path.dirname(dst)
+    tmp = dst + ".tmp_copy"
+    if os.path.exists(tmp):
+        remove_dir(tmp)
+    try:
+        copy_item(src, tmp)
+    except Exception:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    failed = []
+    for name in old_names:
+        try:
+            remove_dir(os.path.join(parent, name))
+        except Exception as e:  # noqa: BLE001
+            failed.append(f"{name}: {describe_error(e)}")
+    if failed:
+        raise RuntimeError(f"기존 폴더 삭제 실패 ({'; '.join(failed)}). "
+                           f"새 복사본은 '{tmp}'에 남아 있습니다")
+    os.rename(tmp, dst)
+
+
 def describe_error(e):
     """copytree 오류를 사람이 읽기 쉬운 한 줄로 정리."""
     if isinstance(e, shutil.Error) and e.args and isinstance(e.args[0], list):
@@ -136,8 +167,8 @@ class Wizard(tk.Tk):
         self.src_var = tk.StringVar()
         self.dst_vars = [tk.BooleanVar(value=False) for _ in PCS]
         self.log_queue = queue.Queue()
-        self.del_var = tk.BooleanVar(value=True)
-        self.delete_old = True
+        self.running = False
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.log_path = make_log_file()
         self.answer = threading.Event()
         self.answer_yes = False
@@ -193,9 +224,6 @@ class Wizard(tk.Tk):
         for k in ITEMS:
             ttk.Checkbutton(f, text=k, variable=self.item_vars[k]).pack(anchor="w", padx=12)
 
-        ttk.Checkbutton(f, text="복사 후 INSPECT_SPEC의 이전 번호 폴더 삭제 (원본·대상 모두 가장 높은 번호만 남김)",
-                        variable=self.del_var).pack(anchor="w", pady=(8, 0))
-
         ttk.Label(f, text="원본 PC").pack(anchor="w", pady=(10, 0))
         cb = ttk.Combobox(f, textvariable=self.src_var, state="readonly", width=34,
                           values=[pc_label(p) for p in PCS])
@@ -205,6 +233,8 @@ class Wizard(tk.Tk):
     def on_step1_next(self):
         model = self.model_var.get().strip()
         dst_model = self.dst_model_var.get().strip() or model
+        if dst_model.lower() == model.lower():
+            dst_model = model  # 대문자/소문자만 다른 경우도 같은 모델로 취급 (원본 삭제 방지)
         items = [k for k, v in self.item_vars.items() if v.get()]
         idx = next((i for i, p in enumerate(PCS) if pc_label(p) == self.src_var.get()), None)
         if not model:
@@ -217,13 +247,21 @@ class Wizard(tk.Tk):
             return messagebox.showwarning("입력 확인", "원본 PC를 선택하세요.")
 
         self.model, self.dst_model, self.items, self.src_pc = model, dst_model, items, PCS[idx]
-        self.delete_old = self.del_var.get() and "INSPECT_SPEC" in items
         # Step 2: 1차 확인
         msg = f"{pc_label(self.src_pc)}의 [{', '.join(items)}] 항목을 복사하시겠습니까?"
         if dst_model != model:
             msg += f"\n\n모델명: {model} -> {dst_model}"
         if messagebox.askyesno("1차 확인", msg):
             self.show_step3()
+
+    def on_close(self):
+        """복사/삭제 진행 중에 창을 닫으려 하면 경고한다."""
+        if self.running and not messagebox.askyesno(
+                "진행 중", "복사/삭제 작업이 진행 중입니다.\n지금 닫으면 작업이 중간에 끊겨 "
+                "대상 폴더가 불완전한 상태로 남을 수 있습니다.\n\n정말 닫을까요?",
+                icon="warning", default="no"):
+            return
+        self.destroy()
 
     # ---------- Step 3 ----------
     def show_step3(self):
@@ -275,8 +313,9 @@ class Wizard(tk.Tk):
 
         ttk.Label(self.footer, text=f"로그 파일: {self.log_path or '저장 불가'}",
                   foreground="gray").pack(side="left")
-        self.close_btn = self.add_button("종료", self.destroy, state="disabled")
+        self.close_btn = self.add_button("종료", self.on_close, state="disabled")
         self.restart_btn = self.add_button("처음으로", self.restart, state="disabled")
+        self.running = True
         threading.Thread(target=self.run_copy, daemon=True).start()
         self.after(100, self.poll_log)
 
@@ -285,10 +324,11 @@ class Wizard(tk.Tk):
         self.show_step1()
 
     def make_plan(self):
-        """복사 계획 작성: (대상 PC, 항목, 원본, 대상, 오류) 목록.
+        """복사 계획 작성: (대상 PC, 항목, 원본, 대상, 오류, 삭제할 기존 폴더 이름) 목록.
 
-        INSPECT_SPEC은 원본 PC의 가장 높은 번호 폴더를 대상 PC의 가장 높은 번호 폴더로 복사한다.
-        대상에 번호 폴더가 없으면 <모델명>-00 을 새로 만든다.
+        INSPECT_SPEC: 원본 PC의 가장 높은 번호 폴더 -> 대상 PC의 <대상모델명>-00.
+                      대상 PC의 <대상모델명>-NN 폴더는 전부 삭제 대상이다.
+        그 외 항목: 원본 <모델명> -> 대상 <대상모델명>. 대상에 같은 이름의 폴더가 있으면 삭제 대상이다.
         """
         plan = []
         src_name = src_err = None
@@ -302,46 +342,21 @@ class Wizard(tk.Tk):
         for pc in self.targets:
             for item in self.items:
                 if item != "INSPECT_SPEC":
-                    plan.append((pc, item, build_path(self.src_pc[1], item, self.model),
-                                 build_path(pc[1], item, self.dst_model), None))
+                    dst = build_path(pc[1], item, self.dst_model)
+                    old = [os.path.basename(dst.replace("\\", os.sep))] if os.path.isdir(dst) else []
+                    plan.append((pc, item, build_path(self.src_pc[1], item, self.model), dst, None, old))
                     continue
                 if src_err:
-                    plan.append((pc, item, None, None, src_err))
+                    plan.append((pc, item, None, None, src_err, []))
                     continue
                 try:
-                    dst_name = latest_revision(inspect_dir(pc[1]), self.dst_model)
+                    old = list_revisions(inspect_dir(pc[1]), self.dst_model)
                 except OSError as e:
-                    plan.append((pc, item, None, None, f"대상 폴더 목록을 읽지 못했습니다: {e}"))
+                    plan.append((pc, item, None, None, f"대상 폴더 목록을 읽지 못했습니다: {e}", []))
                     continue
-                dst_name = dst_name or f"{self.dst_model}-00"
                 plan.append((pc, item, os.path.join(inspect_dir(self.src_pc[1]), src_name),
-                             os.path.join(inspect_dir(pc[1]), dst_name), None))
+                             os.path.join(inspect_dir(pc[1]), f"{self.dst_model}-00"), None, old))
         return plan
-
-    def make_deletions(self, plan):
-        """삭제 예정 목록: (PC, 상위 폴더, [이전 번호 폴더 이름]).
-
-        원본은 복사한 폴더, 대상은 덮어쓴 폴더(= 가장 높은 번호)만 남기고 나머지를 삭제한다.
-        """
-        result, seen = [], set()
-        for pc, item, src, dst, err in plan:
-            if item != "INSPECT_SPEC" or err:
-                continue
-            for is_src, owner, keep_path, model in ((True, self.src_pc, src, self.model),
-                                                    (False, pc, dst, self.dst_model)):
-                if (owner[1], model.lower()) in seen:
-                    continue
-                seen.add((owner[1], model.lower()))
-                parent = inspect_dir(owner[1])
-                keep = os.path.basename(keep_path.replace("\\", os.sep))
-                try:
-                    old = [n for n in list_revisions(parent, model) if n.lower() != keep.lower()]
-                except OSError as e:
-                    self.log("warn", f"[경고] {pc_label(owner)} 삭제 대상 목록을 읽지 못했습니다: {e}")
-                    continue
-                if old:
-                    result.append((owner, parent, old, is_src))
-        return result
 
     def run_copy(self):
         self.log("info", "=" * 50)
@@ -349,73 +364,45 @@ class Wizard(tk.Tk):
         self.log("info", f"항목: {', '.join(self.items)} | 대상: {', '.join(pc_label(t) for t in self.targets)}")
 
         plan = self.make_plan()
-        deletions = []
-        if "INSPECT_SPEC" in self.items:
-            lines = []
-            for pc, item, src, dst, err in plan:
-                if item != "INSPECT_SPEC":
-                    continue
-                if err:
-                    text = f"{pc_label(pc)}: 복사 불가 - {err}"
-                    self.log("warn", f"[계획] INSPECT_SPEC {text}")
-                else:
-                    sname, dname = src.split("\\")[-1], dst.split("\\")[-1]
-                    new = "" if os.path.isdir(dst) else " (새로 생성)"
-                    text = f"{pc_label(pc)}: 원본 {sname} -> 대상 {dname}{new}"
-                    self.log("info", f"[계획] INSPECT_SPEC {text}")
-                lines.append("- " + text)
-            deletions = self.make_deletions(plan) if self.delete_old else []
-            for pc, parent, names, _ in deletions:
-                self.log("warn", f"[계획] 삭제 예정 {pc_label(pc)} {parent}: {', '.join(names)}")
-            warn_del = ""
-            if deletions:
-                warn_del = ("\n\n[복사가 모두 성공한 뒤 아래 이전 번호 폴더를 삭제합니다 - 복구할 수 없습니다]\n"
-                            + "\n".join(f"- {pc_label(pc)}: {', '.join(names)}" for pc, _, names, _ in deletions))
-            self.answer.clear()
-            self.log_queue.put(("ask", (
-                "INSPECT_SPEC 복사 폴더 확인",
-                "INSPECT_SPEC은 원본의 가장 높은 번호 폴더를 대상의 가장 높은 번호 폴더에 덮어씁니다.\n\n"
-                + "\n".join(lines) + warn_del + "\n\n이대로 진행할까요?")))
-            self.answer.wait()
-            if not self.answer_yes:
-                self.log("warn", "[취소] 복사 폴더 확인에서 사용자가 복사를 취소했습니다.")
-                self.log_queue.put(("done", "복사가 취소되었습니다. 성공 0건, 실패 0건"))
-                return
+        lines = []
+        for pc, item, src, dst, err, old in plan:
+            if err:
+                text = f"{pc_label(pc)} {item}: 복사 불가 - {err}"
+                self.log("warn", f"[계획] {text}")
+            else:
+                sname, dname = os.path.basename(src.replace("\\", os.sep)), os.path.basename(dst.replace("\\", os.sep))
+                dele = f"기존 삭제: {', '.join(old)}" if old else "기존 폴더 없음"
+                text = f"{pc_label(pc)} {item}: 원본 {sname} -> 대상 {dname} ({dele})"
+                self.log("info", f"[계획] {text}")
+            lines.append("- " + text)
+        self.answer.clear()
+        self.log_queue.put(("ask", (
+            "복사 계획 확인",
+            "대상 PC의 기존 폴더를 모두 삭제한 뒤 원본을 복사합니다 (덮어쓰기가 아닙니다).\n"
+            "삭제한 폴더는 복구할 수 없습니다. 원본 PC는 변경되지 않습니다.\n"
+            "새 복사본이 정상 복사된 뒤에만 기존 폴더를 삭제합니다.\n\n"
+            + "\n".join(lines) + "\n\n이대로 진행할까요?")))
+        self.answer.wait()
+        if not self.answer_yes:
+            self.log("warn", "[취소] 복사 계획 확인에서 사용자가 복사를 취소했습니다.")
+            self.log_queue.put(("done", "복사가 취소되었습니다. 성공 0건, 실패 0건"))
+            return
 
         ok = fail = 0
-        failed_pcs = set()  # INSPECT_SPEC 복사에 실패한 PC (이 PC는 삭제하지 않음)
-        for pc, item, src, dst, err in plan:
+        for pc, item, src, dst, err, old in plan:
             if err:
                 fail += 1
-                if item == "INSPECT_SPEC":
-                    failed_pcs.add(pc[1])
                 self.log("fail", f"[실패] {item}: {pc_label(pc)} - 원인: {err}")
                 continue
             try:
-                copy_item(src, dst)
+                replace_folder(src, dst, old)
                 ok += 1
                 self.log("ok", f"[성공] {item}: {src} -> {dst}")
+                if old:
+                    self.log("ok", f"[삭제] {pc_label(pc)}: 기존 폴더 {', '.join(old)}")
             except Exception as e:  # noqa: BLE001 - 원인을 그대로 로그에 남김
                 fail += 1
-                if item == "INSPECT_SPEC":
-                    failed_pcs.add(pc[1])
                 self.log("fail", f"[실패] {item}: {src} -> {dst} - 원인: {describe_error(e)}")
-
-        if self.delete_old and deletions:
-            for pc, parent, names, is_source in deletions:
-                # 원본은 INSPECT_SPEC 복사가 하나라도 실패했으면 삭제하지 않는다.
-                if (is_source and failed_pcs) or (not is_source and pc[1] in failed_pcs):
-                    self.log("warn", f"[삭제 건너뜀] {pc_label(pc)} - INSPECT_SPEC 복사 실패가 있어 삭제하지 않았습니다.")
-                    continue
-                for name in names:
-                    path = os.path.join(parent, name)
-                    try:
-                        remove_dir(path)
-                        ok += 1
-                        self.log("ok", f"[삭제] {pc_label(pc)}: {path}")
-                    except Exception as e:  # noqa: BLE001
-                        fail += 1
-                        self.log("fail", f"[삭제 실패] {pc_label(pc)}: {path} - 원인: {describe_error(e)}")
         self.log("info", "=" * 50)
         self.log_queue.put(("done", f"완료: 성공 {ok}건, 실패 {fail}건"))
         self.log("info", f"완료: 성공 {ok}건, 실패 {fail}건")
@@ -440,6 +427,7 @@ class Wizard(tk.Tk):
             self.log_box.see("end")
             self.log_box.config(state="disabled")
         if finished:
+            self.running = False
             self.close_btn.config(state="normal")
             self.restart_btn.config(state="normal")
         else:
