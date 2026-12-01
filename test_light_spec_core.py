@@ -243,8 +243,8 @@ MEASURED_3R = [[(700, 77), (740, 80), (760, 82), (780, 84)], [(780, 77), (800, 8
 
 def test_fitted_exponents_match_defaults_and_hit_tolerance():
     import fit_exponents as fe
-    assert abs(fe.pooled_exponent(MEASURED_2R) - core.DEFAULT_EXPONENTS[("BT", 1, "R")]) < 0.01
-    assert abs(fe.pooled_exponent(MEASURED_3R) - core.DEFAULT_EXPONENTS[("BT", 2, "R")]) < 0.01
+    assert abs(fe.pooled_exponent(MEASURED_2R) - core.SHEET_EXPONENTS[("BT", 1, "R")]) < 0.01
+    assert abs(fe.pooled_exponent(MEASURED_3R) - core.SHEET_EXPONENTS[("BT", 2, "R")]) < 0.01
     # 2번 조명 R(Value 1~10, 한 단계가 GV 약 10~14): 5->7 처럼 정수 한 칸 단위로 목표(탑2 측정점 192)에 도달해야 한다
     assert core.calc_new_value(5, 181, 192, core.exponent_for("BT", 1, "R")) in (6, 7, 8)
     # 켜져 있던 조명은 보정 때문에 0(꺼짐)이 되지 않는다
@@ -329,3 +329,82 @@ def test_tuning_log_row_and_csv(tmp_path=None):
     cfg = {"tuning": {"k": {"n": 1, "prev_gv": 150, "t": (now - timedelta(hours=1)).isoformat()},
                       "old": {"n": 3, "prev_gv": 90, "t": (now - timedelta(hours=13)).isoformat()}}}
     assert core.tuning_state(cfg, "k")["n"] == 1 and core.tuning_state(cfg, "old") is None and "old" not in cfg["tuning"]
+
+
+def test_exponents_from_field_logs_and_top_bottom_split():
+    assert core.exponent_for("BT", 1, "R") == 0.31 and core.exponent_for("BT", 1, "R", group="BT_TOP") == 0.12
+    assert core.exponent_for("BT", 1, "B", group="BT_BOTTOM") == 0.43 and core.exponent_for("BT", 1, "G", group="BT_TOP") == 0.45
+    assert core.exponent_for("BT", 1, "R", {("BT", 1, "R"): 0.7}, "BT_TOP") == 0.7      # 설정 파일이 우선
+    es = core.build_entries("BT", core.parse_file(BT), core.load_presets()["BT_TOP"])
+    assert es[1].group == "BT_TOP"
+
+
+def test_secant_exponent_uses_previous_attempt_and_rejects_garbage():
+    f = core.secant_exponent
+    assert abs(f(0.4, 100, 50, 140, 100) - 0.4854) < 0.01
+    assert f(0.4, 100, 50, 80, 100) is None            # 파라미터를 올렸는데 GV 가 내려감 = 쓰레기
+    assert f(0.4, 100, 50, 255, 100) is None            # 포화
+    assert f(0.4, 100, 50, 150, 50) is None              # 파라미터 그대로
+    assert f(0.4, 100, 50, 101, 51) is None              # 변화가 너무 작음
+    assert f(0.4, 100, 50, 200, 100) == 0.8          # 기본값의 2배로 제한
+    e = core.build_entries("BT", core.parse_file(BT), core.load_presets()["BT_BOTTOM"])[2]
+    e.cur_gv, e.attempt = 150, 1
+    assert core.exponent_info(e)[1] == "table"
+    e.attempt, e.prev_gv, e.prev_param = 2, 100, e.rows[0].value / 2
+    assert core.exponent_info(e)[1] == "secant"
+
+
+def test_ratio_check_is_tighter_for_large_values():
+    e = core.build_entries("ABF", core.parse_file(ABF), P["ABF_TOP"])[1]     # R75=195 W30=390 W60=325 (3:6:5)
+    assert e.ratio_matches() and not e.ratio_suggestions()
+    for r in e.rows_of("W60"):
+        r.value = 310                       # 약 4.6% 어긋남: 예전 8% 기준에서는 통과했다
+    assert e.ratio_matches() is False and e.ratio_suggestions() == {"W60": 325}
+
+
+def test_custom_preset_from_plus_dialog():
+    base = core.load_presets()["ABF_TOP"]
+    ed = {("2", 0): {"ratio": "W30=6, W60=5, R75=3", "targets": {"R": "SR=90", "G": "SR=100", "B": "SR=110"}}}
+    c = core.custom_preset(base, "내 항목", ed)
+    g = c["lights"]["2"]["groups"][0]
+    assert g["gv"]["B"] == {"SR": 110} and g["targets"] == {"SR": 100} and c["_id"] == "ABF_TOP"
+    assert base["lights"]["2"]["groups"][0]["gv"]["B"] == {"SR": 120}        # 원본은 그대로
+    ed[("2", 0)]["ratio"] = "W30=3, W60=1, R75=1"
+    ed[("2", 0)]["targets"]["G"] = "SR=77"
+    es = core.build_entries("ABF", core.parse_file(ABF), core.custom_preset(base, "x", ed))
+    assert es[1].ratio == {"W30": 3, "W60": 1, "R75": 1} and es[1].channels["G"]["target"] == 77
+    bt = core.load_presets()["BT_TOP"]
+    c = core.custom_preset(bt, "bt", {("2", 0): {"ratio": "R0:2 R30:5", "targets": {"G": "AU=150,OSP=120"}}})
+    assert c["lights"]["2"]["groups"][0]["ratio"] == {"R0": 2, "R30": 5} and c["lights"]["2"]["groups"][0]["targets"] == {"AU": 150, "OSP": 120}
+    for bad_ratio in ("R0", "X0=1", "R0=0", "G30=1"):                     # 마지막: BT 2호 R 줄에서는 G 색 불가
+        try:
+            core.custom_preset(bt, "bt", {("2", 0): {"ratio": bad_ratio, "targets": {"G": ""}}})
+            assert False, bad_ratio
+        except core.PresetEditError as ex:
+            assert ex.key in ("cu_err_ratio", "cu_err_ratio_color")
+    try:
+        core.parse_targets_text("AU=300")
+        assert False
+    except core.PresetEditError as ex:
+        assert ex.key == "cu_err_target"
+
+
+def test_analyze_log_drops_garbage_pairs():
+    import analyze_log as al
+
+    def row(t, gv, before, after, action="correct", pb=None):
+        return {"time": t, "pc": "p", "model": "m", "item": "i", "key": "1|1|G", "material": "AU", "kind": "BT", "light": "2", "ch": "G",
+                "action": action, "cur_gv": str(gv), "anchor_before": str(before), "anchor_after": str(after), "exponent": "0.4",
+                "params_before": pb or f"G30°={before}", "params_after": f"G30°={after}"}
+    rows = [row("2026-01-01 10:00:00", 100, 50, 100), row("2026-01-01 10:05:00", 140, 100, 100, "ok"),          # 정상 (e≈0.49)
+            row("2026-01-01 11:00:00", 100, 50, 100), row("2026-01-01 11:05:00", 80, 100, 100, "ok"),            # 올렸는데 GV 하락 -> 버림
+            row("2026-01-01 12:00:00", 100, 50, 100), row("2026-01-01 22:00:00", 140, 100, 100, "ok"),           # 10시간 뒤 -> 버림
+            row("2026-01-02 10:00:00", 100, 50, 100), row("2026-01-02 10:05:00", 255, 100, 100, "ok")]           # 포화 -> 버림
+    ps, drop = al.pairs(rows)
+    assert len(ps) == 1 and abs(ps[0]["e"] - math_log(1.4) / math_log(2)) < 0.01
+    assert sum(drop.values()) == 3
+
+
+def math_log(x):
+    import math
+    return math.log(x)

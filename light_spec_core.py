@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-VERSION = "2026.10.31-10"   # 프로그램 파일(5개)이 모두 같은 버전인지 확인용. 수정할 때마다 세 파일을 같이 올린다.
+VERSION = "2026.12.1-11"   # 프로그램 파일(5개)이 모두 같은 버전인지 확인용. 수정할 때마다 세 파일을 같이 올린다.
 BASE_DIR = r"D:\PxInventory\LIGHT_SPEC"
 TOLERANCE = 10          # 목표 GV ± 10 이내면 OK
 DEFAULT_TARGET = 100    # 목표 GV 기본값 (프리셋/각도/행별로 수정 가능)
@@ -29,17 +29,31 @@ ANGLES = {"BT": (0, 30, 60), "ABF": (0, 30, 60, 75)}
 COLORS = ("W", "R", "G", "B")
 
 # 조명 반응 모델: GV ≈ k * Value^e  (로그-로그 기울기 e).
-# BT: 2호기 탑1·탑2·바텀 실측(fit_exponents.py, 조명·색별 3개 곡선의 중앙값)에서 구한 값.
+# BT: 현장 9대 PC 의 튜닝 로그(analyze_log.py --fit, 방향이 반대인 쓰레기·포화(GV>=250)·시간 간격이 큰 쌍 제외 후
+#     조명·색별 중앙값). 2호기 측정 시트(SHEET_EXPONENTS)보다 현장 보정 결과를 더 잘 맞춰서(1회 보정 적중 45%→55%) 교체했다.
 #     (1번 조명은 프리셋의 GV 기준 id 가 'R' 이라 W 와 R 키를 같이 둔다)
-# ABF: 탑1·바텀 1차 측정(곡선 6개, 입력 실수 1점 제외)에서 구한 값. 측정 점이 적어 BT보다 근거가 약하다.
+# ABF: 탑1·바텀 1차 측정(곡선 6개, 입력 실수 1점 제외)에서 구한 값. ABF 로그는 아직 없어 그대로 둔다.
 # 실측에 맞춰 설정 파일(light_gv_tool.json)의 "exponents"로 덮어쓸 수도 있다.
 DEFAULT_EXPONENT = 0.5
 DEFAULT_EXPONENTS = {
+    ("BT", 0, "W"): 0.55, ("BT", 0, "R"): 0.55,
+    ("BT", 1, "R"): 0.31, ("BT", 1, "G"): 0.45, ("BT", 1, "B"): 0.40,
+    ("BT", 2, "R"): 0.91, ("BT", 2, "G"): 0.60, ("BT", 2, "B"): 0.76,
+    ("ABF", 0, "G"): 0.43, ("ABF", 1, "G"): 0.84, ("ABF", 2, "G"): 0.26,
+}
+# 탑/바텀 장비가 서로 다르게 반응하는 조명(로그에서 각 10회 이상, 차이 0.1 이상)만 따로 둔다: (프리셋 id, Page index, 색)
+GROUP_EXPONENTS = {
+    ("BT_TOP", 1, "R"): 0.12, ("BT_BOTTOM", 1, "R"): 0.34,
+    ("BT_TOP", 1, "B"): 0.23, ("BT_BOTTOM", 1, "B"): 0.43,
+}
+# 2호기 측정 시트(measure_BT_2호기.xlsx / measure_ABF_1.xlsx)에서 구한 이전 기본값 (fit_exponents.py 검증용)
+SHEET_EXPONENTS = {
     ("BT", 0, "W"): 0.51, ("BT", 0, "R"): 0.51,
     ("BT", 1, "R"): 0.21, ("BT", 1, "G"): 0.37, ("BT", 1, "B"): 0.35,
     ("BT", 2, "R"): 0.94, ("BT", 2, "G"): 0.59, ("BT", 2, "B"): 0.72,
-    ("ABF", 0, "G"): 0.43, ("ABF", 1, "G"): 0.84, ("ABF", 2, "G"): 0.26,
 }
+RATIO_TOL = 0.03        # 규격 비율 허용 오차(앵커 대비). ABF 처럼 값이 큰(수백) 조명에서 8% 는 30 가까이 어긋나도 통과해서 3% 로 좁혔다
+SECANT_MIN_GV, SECANT_MAX_GV = 5, 250   # 직전 시도와의 기울기(실측 지수)를 믿을 수 있는 GV 범위 (255 포화 제외)
 
 
 class SpecFileError(FileNotFoundError):
@@ -185,10 +199,12 @@ def save_file(parsed, backup):
 
 
 # ---------------------------------------------------------------- 보정 계산
-def exponent_for(kind, page, color, overrides=None):
+def exponent_for(kind, page, color, overrides=None, group=""):
     key = (kind, page, color)
     if overrides and key in overrides:
         return max(overrides[key], MIN_EXPONENT)
+    if group and (group, page, color) in GROUP_EXPONENTS:
+        return max(GROUP_EXPONENTS[(group, page, color)], MIN_EXPONENT)
     e = DEFAULT_EXPONENTS.get(key) or DEFAULT_EXPONENTS.get((kind, page, "G"), DEFAULT_EXPONENT)
     return max(e, MIN_EXPONENT)
 
@@ -234,7 +250,96 @@ def load_presets():
             presets.update(json.loads(path.read_text(encoding="utf-8")).get("presets", {}))
         except (OSError, ValueError):
             pass
+    for key, p in presets.items():
+        p.setdefault("_id", key)       # 탑/바텀별 반응 지수(GROUP_EXPONENTS)를 찾는 데 쓰는 프리셋 id
     return presets
+
+
+class PresetEditError(ValueError):
+    """'+' 창에서 입력한 비율/목표 GV 문구가 잘못됐을 때. 화면 언어로 번역할 수 있게 key/params 를 가진다."""
+
+    def __init__(self, key, **params):
+        super().__init__(f"{key} {params}")
+        self.key, self.params = key, params
+
+
+def parse_ratio_text(text, colors=None):
+    """'R0=1, R30=4' (구분자 , ; 공백, '=' 또는 ':') -> {"R0": 1, "R30": 4}. 빈 문자열이면 {} (비율 점검 안 함)."""
+    out = {}
+    for part in re.split(r"[,;\s]+", re.sub(r"\s*([=:])\s*", r"\1", text.strip())):
+        if not part:
+            continue
+        m = re.fullmatch(r"([A-Za-z])(\d{1,3})[=:](\d+(?:\.\d+)?)", part)
+        if not m or m.group(1).upper() not in COLORS or float(m.group(3)) <= 0:
+            raise PresetEditError("cu_err_ratio", text=part)
+        color = m.group(1).upper()
+        if colors and color not in colors:
+            raise PresetEditError("cu_err_ratio_color", text=part, colors="/".join(colors))
+        v = float(m.group(3))
+        out[f"{color}{int(m.group(2))}"] = int(v) if v == int(v) else v
+    return out
+
+
+def parse_targets_text(text):
+    """'AU=195, OSP=140' -> {"AU": 195, "OSP": 140}. 목표 GV 는 1~255 정수. 빈 문자열이면 {}."""
+    out = {}
+    for part in re.split(r"[,;\s]+", re.sub(r"\s*[=:]\s*", "=", text.strip())):
+        if not part:
+            continue
+        m = re.fullmatch(r"([^=\s]+)=(\d+(?:\.\d+)?)", part)
+        if not m or not 1 <= float(m.group(2)) <= 255:
+            raise PresetEditError("cu_err_target", text=part)
+        out[m.group(1)] = int(round(float(m.group(2))))
+    return out
+
+
+def format_ratio(d):
+    return ", ".join(f"{k}={v:g}" for k, v in d.items())
+
+
+def format_targets(d):
+    return ", ".join(f"{k}={v:g}" for k, v in d.items())
+
+
+def editable_groups(preset):
+    """'+' 창에서 고칠 수 있는 (조명 번호, 그룹 순서, 그룹 dict) 목록."""
+    out = []
+    for no in sorted((preset or {}).get("lights", {}), key=int):
+        for gi, g in enumerate(preset["lights"][no]["groups"]):
+            out.append((no, gi, g))
+    return out
+
+
+def group_texts(group, kind):
+    """그룹 dict -> 입력창 초기 문구 {'ratio': str, 'targets': {채널: str}}  (BT 는 채널 키 하나 'G' 만 사용)."""
+    if kind == "ABF":
+        gv = group.get("gv") or {"G": group.get("targets", {})}
+        tg = {c: format_targets(gv.get(c, {})) for c in ("R", "G", "B")}
+    else:
+        tg = {"G": format_targets(group.get("targets", {}))}
+    return {"ratio": format_ratio(group.get("ratio", {})), "targets": tg}
+
+
+def custom_preset(base, label, edits):
+    """기본 규격(base)을 복사해 사용자가 입력한 비율/소재별 목표 GV 로 바꾼 새 프리셋을 만든다.
+
+    edits = {(조명 번호 문자열, 그룹 순서): {"ratio": 문구, "targets": {채널: 문구}}}.  잘못된 문구는 PresetEditError.
+    조명/그룹 구조(어느 색이 어느 GV 채널인지)와 프리셋 id(_id, 반응 지수 선택용)는 기본 규격 것을 그대로 쓴다.
+    """
+    import copy
+    p = copy.deepcopy(base)
+    p["label"] = label
+    kind = p.get("kind")
+    for (no, gi), ed in edits.items():
+        g = p["lights"][no]["groups"][gi]
+        g["ratio"] = parse_ratio_text(ed.get("ratio", ""), g.get("colors"))
+        tg = {c: parse_targets_text(txt) for c, txt in ed.get("targets", {}).items()}
+        if kind == "ABF":
+            g["gv"] = {c: tg.get(c, {}) for c in ("R", "G", "B")}
+            g["targets"] = dict(g["gv"]["G"])
+        else:
+            g["targets"] = tg.get("G", {})
+    return p
 
 
 def rkey(color, angle):
@@ -269,6 +374,9 @@ class Entry:
     light_no: int = 0        # 조명 번호 (화면에서 언어별 라벨을 만들 때 사용)
     preset_name: str = ""    # 프리셋에 정의된 조명 이름 (예: "1호"), 없으면 ""
     ch: str = ""             # GV 기준 채널 (R/G/B/W)
+    group: str = ""          # 프리셋 id (BT_TOP 등): 탑/바텀별 반응 지수 선택용
+    prev_param: float = None  # 직전 시도에서 측정했을 때의 앵커 파라미터 (직전 GV 와 짝: 실측 기울기 계산용)
+    exp_mode: str = "table"  # 이번 보정에 쓴 지수의 출처: table(기본표) | secant(직전 시도 실측으로 보정)
 
     @property
     def key(self):
@@ -340,8 +448,8 @@ class Entry:
         (규격에 없는 채널은 점검하지 않고, 보정 때는 같은 배율로 따라 움직인다)"""
         return bool(self.spec_keys())
 
-    def ratio_matches(self, tol=0.08):
-        """현재 파일 값이 프리셋 비율과 맞는지 (앵커 대비 ±8%)."""
+    def ratio_matches(self, tol=RATIO_TOL):
+        """현재 파일 값이 프리셋 비율과 맞는지 (앵커 대비 ±3%)."""
         if not self.ratio_usable():
             return None
         anchor = self.anchor_key()
@@ -355,7 +463,7 @@ class Entry:
                     return False
         return True
 
-    def ratio_suggestions(self, tol=0.08):
+    def ratio_suggestions(self, tol=RATIO_TOL):
         """비율이 규격과 다를 때 맞추기 위한 권장값 {키: 값}. 기준(비율 1) 채널은 그대로 두고 나머지를 맞춘다.
 
         좌/우 값이 다르면(먼저 통일해야 하므로) 규격 비율이 없거나 이미 맞으면 빈 dict.
@@ -427,6 +535,7 @@ def build_entries(kind, parsed, preset=None, saved_targets=None, default_target=
             label = f"{lname} · {ch}" if kind == "BT" else lname
             e = Entry(kind, set_idx, pg, grp["id"], label, members, dict(grp.get("ratio", {})), dict(grp.get("targets", {})))
             e.light_no, e.preset_name, e.ch, e.disabled = pg + 1, (light["name"] if light else ""), ch, page_off
+            e.group = (preset or {}).get("_id", "")
             if kind == "ABF":
                 gv = grp.get("gv") or {"G": grp.get("targets", {})}
                 e.channels = {c: {"targets": dict(gv.get(c, {})), "target": default_target, "cur_gv": None, "input": c == "G"}
@@ -469,9 +578,45 @@ def apply_fixes(entry, fixes):
     return n
 
 
+def anchor_row(e):
+    """보정 기준이 되는 앵커 채널의 첫 행."""
+    anchor = e.anchor_key() if e.ratio else e.keys()[0]
+    return e.rows_of(anchor)[0]
+
+
+def secant_exponent(base, prev_gv, prev_param, cur_gv, cur_param):
+    """직전 시도(prev)와 지금(cur)의 실측 기울기 ln(GV 비)/ln(파라미터 비) 로 기본 지수를 보정한다.
+
+    같은 조명이라도 PC/장비마다 반응이 달라, 첫 보정이 빗나간 뒤의 두 번째 보정에는 방금 잰 기울기가 가장 정확하다
+    (로그 70건 검증: 2차 보정 적중 34% → 57%). 파라미터를 올렸는데 GV 가 내려간 것 같은 쓰레기 측정,
+    포화(GV>=250) 근처 값, 파라미터가 안 변한 경우는 쓰지 않고, 기본값의 0.5~2배 안으로 제한한다. 없으면 None.
+    """
+    try:
+        if not (SECANT_MIN_GV <= prev_gv < SECANT_MAX_GV and SECANT_MIN_GV <= cur_gv < SECANT_MAX_GV):
+            return None
+        if prev_param <= 0 or cur_param <= 0 or prev_param == cur_param:
+            return None
+        d_p, d_g = math.log(cur_param / prev_param), math.log(cur_gv / prev_gv)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+    if d_p * d_g <= 0 or abs(d_p) < 0.08:       # 방향이 반대(쓰레기)이거나 변화가 너무 작아 노이즈뿐
+        return None
+    return min(2 * base, max(0.5 * base, d_g / d_p))
+
+
+def exponent_info(e, exponents=None):
+    """(지수, 출처) — 출처: 'table'(기본표/설정 파일) | 'secant'(직전 시도 실측 반영). 2차 이상 시도에서만 secant."""
+    base = exponent_for(e.kind, e.page, next((g for g in [e.gid] if g in COLORS), "G"), exponents, e.group)
+    if e.attempt > 1 and e.prev_gv is not None and e.prev_param is not None and e.cur_gv is not None and e.rows:
+        sec = secant_exponent(base, e.prev_gv, e.prev_param, e.cur_gv, anchor_row(e).value)
+        if sec is not None:
+            return max(sec, MIN_EXPONENT), "secant"
+    return base, "table"
+
+
 def entry_exponent(e, exponents=None):
     """항목(조명 묶음)의 반응 지수. BT 는 색(gid), ABF 는 G 기준."""
-    return exponent_for(e.kind, e.page, next((g for g in [e.gid] if g in COLORS), "G"), exponents)
+    return exponent_info(e, exponents)[0]
 
 
 def apply_corrections(entries, exponents=None, align_ratio=True):
@@ -489,7 +634,7 @@ def apply_corrections(entries, exponents=None, align_ratio=True):
         arow = e.rows_of(anchor)[0]
         if arow.value <= 0:
             continue
-        exp = entry_exponent(e, exponents)
+        exp, e.exp_mode = exponent_info(e, exponents)
         new_a = calc_new_value(arow.value, e.cur_gv, e.target, exp)
         # 가장 큰 채널이 MAX_VALUE 를 넘지 않도록 앵커를 제한 (넘으면 비율이 깨지므로 클램프 대신 전체를 축소)
         def factor(r):      # 앵커 대비 이 채널의 배수: 규격 비율이 있으면 그 비율, 없으면(규격에 없는 채널) 현재 비율
@@ -558,7 +703,7 @@ def save_config(cfg):
 # ---------------------------------------------------------------- 튜닝 시도 로그 (알고리즘 개선용 학습 데이터)
 VERSION_FOR_LOG = VERSION
 LOG_FIELDS = ["time", "pc", "version", "model", "kind", "item", "file", "light", "ch", "key", "material", "attempt", "action",
-              "target_gv", "cur_gv", "gv_ok", "prev_gv", "r_gv", "b_gv", "exponent", "align_ratio", "ratio",
+              "target_gv", "cur_gv", "gv_ok", "prev_gv", "r_gv", "b_gv", "exponent", "exp_mode", "align_ratio", "ratio",
               "anchor", "anchor_before", "anchor_after", "scale", "params_before", "params_after"]
 TUNING_TTL_H = 12      # 이 시간이 지난 미완료 시도 기록은 새 작업으로 보고 1차 시도부터 다시 센다
 
@@ -593,7 +738,7 @@ def build_log_row(e, action, meta, exponents=None, align_ratio=True):
         "gv_ok": "" if e.cur_gv is None else int(is_ok(e.cur_gv, e.target)),
         "prev_gv": "" if e.prev_gv is None else round(e.prev_gv, 2),
         "r_gv": ref.get("R") or "", "b_gv": ref.get("B") or "",
-        "exponent": round(entry_exponent(e, exponents), 3), "align_ratio": int(bool(align_ratio)), "ratio": e.ratio_text(),
+        "exponent": round(exponent_info(e, exponents)[0], 3), "exp_mode": exponent_info(e, exponents)[1], "align_ratio": int(bool(align_ratio)), "ratio": e.ratio_text(),
         "anchor": anchor, "anchor_before": before, "anchor_after": after,
         "scale": round(after / before, 4) if before and after != "" else "",
         "params_before": e.param_text(), "params_after": e.param_text(after=True),

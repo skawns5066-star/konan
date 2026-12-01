@@ -14,7 +14,7 @@ import light_spec_core as core
 import i18n
 from i18n import LANGS, FONT_CANDIDATES, get_lang, set_lang, t
 
-VERSION = "2026.10.31-10"
+VERSION = "2026.12.1-11"
 KIND_TITLE = {"BT": "BT (Strip)", "ABF": "ABF (Unit)"}
 DEFAULT_FONT_SIZE = 18      # 기존(9pt)의 2배
 MIN_FONT, MAX_FONT = 10, 36
@@ -64,35 +64,118 @@ class MsgDialog(tk.Toplevel):
         self.destroy()
 
 
-class AddItemDialog(tk.Toplevel):
-    """+ 버튼: 항목 이름, 사용할 프리셋, (선택) 파일/폴더 이름을 지정."""
+class ItemDialog(tk.Toplevel):
+    """+ / 수정 버튼: 항목 이름, 기본 규격(양식), (선택) 파일/폴더 이름, 그리고 이 항목에서 쓸 비율·소재별 목표 GV 를 직접 설정.
 
-    def __init__(self, parent, kind, presets):
-        super().__init__(parent)
-        self.title(t("add_title", kind=kind))
-        self.transient(parent)
-        self.grab_set()
+    result = {"name", "preset"(기본 규격 키), "file", "custom"(바꾼 규격 전체, 기본과 같으면 생략)}
+    editable=False(비밀번호 미입력)이면 규격 칸은 읽기 전용: 기본 규격 값 그대로 추가된다.
+    """
+
+    CH_BG = {"R": "#ffd6d6", "G": "#d6f5d6", "B": "#d6e4ff"}
+
+    def __init__(self, app, kind, presets, editable, item=None):
+        super().__init__(app)
+        self.app, self.kind, self.presets, self.editable = app, kind, presets, editable
+        self.title(t("add_title", kind=kind) if item is None else t("add_edit_title", kind=kind))
+        self.transient(app)
         self.result = None
         self.keys = [k for k, v in presets.items() if v.get("kind") == kind]
         self.labels = [presets[k]["label"] for k in self.keys]
-        self.name = tk.StringVar()
-        self.file = tk.StringVar()
-        self.preset = tk.StringVar(value=self.labels[0] if self.labels else "")
-        f = ttk.Frame(self, padding=12)
-        f.pack()
-        for r, (txt, w) in enumerate(((t("add_name"), ttk.Entry(f, textvariable=self.name, width=28)),
-                                      (t("add_preset"), ttk.Combobox(f, textvariable=self.preset, values=self.labels, state="readonly", width=26)),
-                                      (t("add_file"), ttk.Entry(f, textvariable=self.file, width=28)))):
-            ttk.Label(f, text=txt).grid(row=r, column=0, sticky="w", pady=3)
-            w.grid(row=r, column=1, padx=6)
-        ttk.Button(f, text=t("add_btn"), command=self.ok).grid(row=3, column=1, sticky="e", pady=(8, 0))
-        self.bind("<Return>", lambda e: self.ok())
+        self.name = tk.StringVar(value=item["name"] if item else "")
+        self.file = tk.StringVar(value=item.get("file", "") if item else "")
+        base_key = item["preset"] if item and item["preset"] in self.keys else (self.keys[0] if self.keys else "")
+        self.preset = tk.StringVar(value=presets[base_key]["label"] if base_key else "")
+        self.start = (item or {}).get("custom")          # 수정할 때는 저장돼 있던 규격에서 시작
+        self.fields = {}                                 # (조명 번호, 그룹 순서) -> {"ratio": Var, "targets": {채널: Var}}
+        w, h = app.winfo_screenwidth(), app.winfo_screenheight()
+        self.geometry(f"{int(w * 0.7)}x{int(h * 0.7)}+{int(w * 0.15)}+{int(h * 0.12)}")
+        top = ttk.Frame(self, padding=(12, 10, 12, 0))
+        top.pack(fill="x")
+        for r, (txt, wd) in enumerate(((t("add_name"), ttk.Entry(top, textvariable=self.name, width=28)),
+                                       (t("add_tpl"), ttk.Combobox(top, textvariable=self.preset, values=self.labels, state="readonly", width=26)),
+                                       (t("add_file"), ttk.Entry(top, textvariable=self.file, width=28)))):
+            ttk.Label(top, text=txt).grid(row=r, column=0, sticky="w", pady=3)
+            wd.grid(row=r, column=1, padx=6, sticky="w")
+        self.combo = top.grid_slaves(row=1, column=1)[0]
+        self.combo.bind("<<ComboboxSelected>>", lambda e: self.load_spec(self.presets[self.key()]))
+        ttk.Label(self, text=t("add_spec_hint") if editable else t("add_spec_locked"), wraplength=int(w * 0.65),
+                  justify="left", foreground="#9a5200").pack(anchor="w", padx=12, pady=(8, 2))
+        ttk.Label(self, text=t("cu_ratio_ex") + "     " + t("cu_target_ex"), wraplength=int(w * 0.65), justify="left",
+                  foreground="#555555").pack(anchor="w", padx=12)
+        mid = ttk.Frame(self)
+        mid.pack(fill="both", expand=True, padx=12)
+        self.canvas = tk.Canvas(mid, highlightthickness=0)
+        vsb = ttk.Scrollbar(mid, orient="vertical", command=self.canvas.yview)
+        self.body = ttk.Frame(self.canvas)
+        self.body.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.canvas.create_window((0, 0), window=self.body, anchor="nw")
+        self.canvas.configure(yscrollcommand=vsb.set)
+        self.canvas.pack(side="left", fill="both", expand=True)
+        vsb.pack(side="right", fill="y")
+        self.canvas.bind("<MouseWheel>", lambda e: self.canvas.yview_scroll(-1 if e.delta > 0 else 1, "units"))
+        bar = ttk.Frame(self, padding=12)
+        bar.pack(fill="x")
+        ttk.Button(bar, text=t("cancel"), command=self.destroy).pack(side="right", padx=(6, 0))
+        ttk.Button(bar, text=t("add_btn") if item is None else t("ok"), command=self.ok).pack(side="right")
+        self.load_spec((self.start or presets[base_key]) if base_key else {})
+        self.start = None
+        try:
+            self.wait_visibility()
+            self.grab_set()
+        except tk.TclError:
+            pass
+
+    def key(self):
+        return self.keys[self.labels.index(self.preset.get())]
+
+    def load_spec(self, spec):
+        """규격(spec)의 조명/그룹마다 비율·소재별 목표 GV 입력칸을 만든다."""
+        for wdg in self.body.winfo_children():
+            wdg.destroy()
+        self.fields = {}
+        state = "normal" if self.editable else "disabled"
+        abf = self.kind == "ABF"
+        r = 0
+        for no, gi, g in core.editable_groups(spec):
+            light = spec["lights"][no]
+            name = re.sub(r"(\d+)\s*호", lambda m: t("light_n", n=m.group(1)), light["name"])
+            if not abf:
+                name += f" · {g.get('gv_channel', g['id'])}"
+            tx = core.group_texts(g, self.kind)
+            ttk.Label(self.body, text=name, font=self.app.f_bold).grid(row=r, column=0, sticky="nw", padx=6, pady=(10, 2))
+            ratio = tk.StringVar(value=tx["ratio"])
+            ttk.Label(self.body, text=t("cu_ratio")).grid(row=r, column=1, sticky="w", padx=6, pady=(10, 0))
+            ttk.Entry(self.body, textvariable=ratio, width=34, state=state).grid(row=r + 1, column=1, sticky="w", padx=6)
+            tvars = {}
+            ttk.Label(self.body, text=t("cu_target")).grid(row=r, column=2, sticky="w", padx=6, pady=(10, 0))
+            for j, (c, txt) in enumerate(tx["targets"].items()):
+                tvars[c] = tk.StringVar(value=txt)
+                cell = ttk.Frame(self.body)
+                cell.grid(row=r + 1 + j, column=2, sticky="w", padx=6, pady=1)
+                if abf:
+                    tk.Label(cell, text=c, bg=self.CH_BG[c], width=3).pack(side="left", padx=(0, 4))
+                ttk.Entry(cell, textvariable=tvars[c], width=34, state=state).pack(side="left")
+            self.fields[(no, gi)] = {"ratio": ratio, "targets": tvars}
+            r += 1 + max(1, len(tvars))
+        self.update_idletasks()
+        self.canvas.yview_moveto(0)
 
     def ok(self):
         name = self.name.get().strip()
         if not name or not self.keys:
             return
-        self.result = {"name": name, "preset": self.keys[self.labels.index(self.preset.get())], "file": self.file.get().strip()}
+        key = self.key()
+        base = self.presets[key]
+        edits = {k: {"ratio": f["ratio"].get(), "targets": {c: v.get() for c, v in f["targets"].items()}}
+                 for k, f in self.fields.items()}
+        try:
+            custom = core.custom_preset(base, name, edits) if self.editable else None
+        except core.PresetEditError as ex:
+            self.app.error(t("cu_err_title"), t(ex.key, **ex.params))
+            return
+        self.result = {"name": name, "preset": key, "file": self.file.get().strip()}
+        if custom is not None and custom["lights"] != base["lights"]:
+            self.result["custom"] = custom          # 기본 규격과 다를 때만 저장 (같으면 presets.json 의 최신 규격을 계속 따른다)
         self.destroy()
 
 
@@ -328,6 +411,7 @@ class App(tk.Tk):
         bar.pack(fill="x")
         ttk.Button(bar, text="+", width=3, command=lambda: self.add_item(kind)).pack(side="left")
         ttk.Button(bar, text="−", width=3, command=lambda: self.remove_item(kind)).pack(side="left", padx=4)
+        ttk.Button(bar, text="✎", width=3, command=lambda: self.edit_item(kind)).pack(side="left")
         ttk.Label(bar, text=t("hint_open")).pack(side="left", padx=10)
         lb = tk.Listbox(tab, activestyle="none", exportselection=False)
         lb.pack(fill="both", expand=True, pady=(8, 0))
@@ -338,16 +422,50 @@ class App(tk.Tk):
         setattr(self, f"lb_{kind}", lb)
         return tab
 
-    def add_item(self, kind):
-        dlg = AddItemDialog(self, kind, self.presets)
+    def forget_saved(self, kind, name):
+        """항목의 규격(목표 GV)이 바뀌면 예전에 저장해 둔 목표 GV 가 새 규격을 덮어쓰지 않도록 지운다."""
+        for k in [k for k in self.cfg["targets"] if f"|{kind}|{name}|" in k]:
+            del self.cfg["targets"][k]
+
+    def ask_item(self, kind, item=None):
+        """항목 추가/수정 창. 규격(비율·목표 GV) 편집은 비밀번호를 입력해야 열린다 (목표 GV 수정과 같은 보호)."""
+        prev = self.unlocked
+        editable = self.unlocked or self.ask_unlock()
+        self.unlocked = prev                     # + 창에서 입력한 비밀번호가 메인 화면의 잠금까지 풀어 두지는 않는다
+        dlg = ItemDialog(self, kind, self.presets, editable, item)
         self.wait_window(dlg)
-        if not dlg.result:
+        return dlg.result
+
+    def add_item(self, kind):
+        res = self.ask_item(kind)
+        if not res:
             return
-        if any(i["name"] == dlg.result["name"] for i in self.cfg["item_list"][kind]):
+        if any(i["name"] == res["name"] for i in self.cfg["item_list"][kind]):
             self.info(t("add_title", kind=kind), t("item_dup"))
             return
-        self.cfg["item_list"][kind].append(dlg.result)
-        getattr(self, f"lb_{kind}").insert("end", dlg.result["name"])
+        self.forget_saved(kind, res["name"])
+        self.cfg["item_list"][kind].append(res)
+        getattr(self, f"lb_{kind}").insert("end", res["name"])
+        self.persist()
+
+    def edit_item(self, kind):
+        lb = getattr(self, f"lb_{kind}")
+        sel = lb.curselection()
+        if not sel:
+            return
+        idx, old = sel[0], self.cfg["item_list"][kind][sel[0]]
+        res = self.ask_item(kind, old)
+        if not res:
+            return
+        if any(i["name"] == res["name"] for j, i in enumerate(self.cfg["item_list"][kind]) if j != idx):
+            self.info(t("add_edit_title", kind=kind), t("item_dup"))
+            return
+        self.forget_saved(kind, old["name"])
+        self.forget_saved(kind, res["name"])
+        self.cfg["item_list"][kind][idx] = res
+        lb.delete(idx)
+        lb.insert(idx, res["name"])
+        lb.selection_set(idx)
         self.persist()
 
     def remove_item(self, kind):
@@ -392,7 +510,7 @@ class App(tk.Tk):
         if not sel:
             return
         item = self.cfg["item_list"][kind][sel[0]]
-        preset = self.presets.get(item["preset"], {})
+        preset = item.get("custom") or self.presets.get(item["preset"], {})     # '+' 창에서 직접 설정한 규격이 있으면 그것을 쓴다
         try:
             path = self.resolve_file(kind, model, item, preset)
             if not path:
@@ -417,7 +535,7 @@ class App(tk.Tk):
         for e in entries:                       # 몇 번째 시도인지: 보정이 이루어진 횟수 + 1 (OK 가 되면 1로 초기화)
             rec = core.tuning_state(self.cfg, prefix + e.key)
             if rec:
-                e.attempt, e.prev_gv = int(rec["n"]) + 1, rec.get("prev_gv")
+                e.attempt, e.prev_gv, e.prev_param = int(rec["n"]) + 1, rec.get("prev_gv"), rec.get("prev_param")
         self.persist()
         if popups:
             bad = [(e, k, v) for e in entries for k, v in e.mismatches().items()]
@@ -770,7 +888,8 @@ class App(tk.Tk):
             if action in ("ok", "ok_manual"):
                 self.cfg["tuning"].pop(key, None)
             elif action in ("correct", "no_change"):
-                self.cfg["tuning"][key] = {"n": e.attempt, "prev_gv": e.cur_gv, "t": now}
+                # prev_param: 이 GV 를 측정했을 때의 앵커 파라미터 (다음 시도의 실측 기울기 계산용)
+                self.cfg["tuning"][key] = {"n": e.attempt, "prev_gv": e.cur_gv, "prev_param": core.anchor_row(e).value, "t": now}
         path = core.append_log(rows)
         return str(path) if path else ""
 

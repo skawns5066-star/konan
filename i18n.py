@@ -2,7 +2,7 @@
 
 t("키", 이름=값, ...) 로 현재 언어의 문구를 가져온다. 새 문구는 TEXT 에 세 언어를 함께 추가한다.
 """
-VERSION = "2026.10.31-10"
+VERSION = "2026.12.1-11"
 LANGS = {"ko": "한국어", "zh": "繁體中文", "vi": "Tiếng Việt"}
 _lang = "ko"
 
@@ -46,6 +46,29 @@ TEXT = {
     "add_preset": ("프리셋", "預設規格", "Mẫu quy cách"),
     "add_file": ("파일/폴더명(선택)", "檔案／資料夾名稱（選填）", "Tên tệp/thư mục (tùy chọn)"),
     "add_btn": ("추가", "新增", "Thêm"),
+    "add_tpl": ("기본 규격(양식)", "基本規格（範本）", "Quy cách gốc (mẫu)"),
+    "add_edit_title": ("{kind} 항목 수정", "編輯 {kind} 項目", "Sửa mục {kind}"),
+    "add_edit_btn": ("항목 수정", "編輯項目", "Sửa mục"),
+    "add_spec_hint": ("아래 비율·소재·목표 GV 를 이 항목에서 사용할 값으로 바꾸세요. 비율을 비우면 비율 점검/맞춤을 하지 않습니다.",
+                      "請將下方比例、材質、目標 GV 改成此項目要使用的值。比例留空則不檢查／不調整比例。",
+                      "Hãy sửa tỷ lệ, vật liệu, GV mục tiêu bên dưới theo mục này. Để trống tỷ lệ thì không kiểm tra/điều chỉnh tỷ lệ."),
+    "add_spec_locked": ("🔒 비밀번호를 입력하지 않아 기본 규격 값 그대로 추가됩니다.",
+                        "🔒 未輸入密碼，將以基本規格的值新增。",
+                        "🔒 Chưa nhập mật khẩu nên mục sẽ được thêm với giá trị quy cách gốc."),
+    "cu_ratio": ("비율", "比例", "Tỷ lệ"),
+    "cu_ratio_ex": ("예: R0=1, R30=4 (색+각도=값)", "例：R0=1, R30=4（顏色+角度=值）", "Ví dụ: R0=1, R30=4 (màu+góc=giá trị)"),
+    "cu_target": ("소재별 목표 GV", "各材質目標 GV", "GV mục tiêu theo vật liệu"),
+    "cu_target_ex": ("예: AU=195, OSP=140 (첫 소재가 기본)", "例：AU=195, OSP=140（第一個為預設）",
+                     "Ví dụ: AU=195, OSP=140 (vật liệu đầu là mặc định)"),
+    "cu_err_ratio": ("비율 입력이 올바르지 않습니다: {text}\n'색+각도=값' 형태로 쉼표로 구분해 입력하세요. 예) R0=1, R30=4",
+                     "比例輸入不正確：{text}\n請以「顏色+角度=值」格式並用逗號分隔，例：R0=1, R30=4",
+                     "Tỷ lệ nhập không hợp lệ: {text}\nNhập dạng 'màu+góc=giá trị', cách nhau bằng dấu phẩy. Ví dụ: R0=1, R30=4"),
+    "cu_err_ratio_color": ("이 줄에서는 {colors} 색만 쓸 수 있습니다: {text}", "此列只能使用 {colors} 色：{text}",
+                           "Dòng này chỉ dùng màu {colors}: {text}"),
+    "cu_err_target": ("목표 GV 입력이 올바르지 않습니다: {text}\n'소재=GV(1~255)' 형태로 입력하세요. 예) AU=195, OSP=140",
+                      "目標 GV 輸入不正確：{text}\n請以「材質=GV(1~255)」格式輸入，例：AU=195, OSP=140",
+                      "GV mục tiêu không hợp lệ: {text}\nNhập dạng 'vật liệu=GV(1~255)'. Ví dụ: AU=195, OSP=140"),
+    "cu_err_title": ("입력 오류", "輸入錯誤", "Lỗi nhập"),
     "item_dup": ("이미 있는 항목 이름입니다.", "已有相同名稱的項目。", "Tên mục này đã tồn tại."),
     "item_del_title": ("항목 삭제", "刪除項目", "Xóa mục"),
     "item_del_ask": ("'{name}' 항목을 목록에서 삭제할까요?\n(파일은 삭제되지 않습니다)",
