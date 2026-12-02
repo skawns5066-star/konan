@@ -1,0 +1,172 @@
+# GV 계산 방식 인수인계 (다른 프로젝트의 Claude Code 에게 전달용)
+
+## 1. 한눈에 보기
+- 목표: 검사 장비 조명 파라미터(XML Value, 0~1024)를 바꿔 측정 GV(0~255)를 목표 GV ±10 이내로 맞춘다.
+- 모델: 조명 반응을 GV ≈ k * Value^e (로그-로그 기울기 e = "반응 지수")로 근사한다.
+  새 Value = 현재 Value * (목표GV / 현재GV)^(1/e)   ← 덧셈이 아니라 비율 계산. 정수 반올림은 floor/ceil 중 예측 GV 가 목표에 가까운 쪽, 최소 ±1 이동, 켜져 있던 조명은 0 으로 만들지 않음.
+- 한 조명에 각도/색 채널이 여러 개면 "앵커 채널"(규격 비율이 가장 작은 채널)만 위 식으로 계산하고, 나머지는 앵커 새 값 * 규격 비율로 만든다 (비율 유지). 최대 1024 초과 방지로 전체 축소.
+- 반응 지수 e 는 조명(Page)·색마다 다르고 장비(탑/바텀)마다도 다르다. 현장 튜닝 로그(CSV)로 추정했다.
+- 2차 이상 시도에서는 직전 시도의 실측 기울기(secant)로 e 를 보정한다 (기본값의 0.5~2배로 제한).
+
+## 2. 지수를 정하는 순서 (exponent_info)
+1) 설정 파일 덮어쓰기 -> 2) GROUP_EXPONENTS (탑/바텀별) -> 3) DEFAULT_EXPONENTS (조명·색별) -> 4) 기본 0.5. 하한 0.08.
+2차 이상 시도(attempt>1)에서 직전 GV/파라미터가 있으면 secant 로 덮어씀.
+
+## 3. 로그 기반 튜닝 방법 (analyze_log.py --fit)
+- 로그 1행 = 한 번의 (측정 -> 보정) 시도. '보정(correct) 다음 측정' 쌍마다 e = ln(GV 비)/ln(앵커 파라미터 비).
+- 쓰레기로 버린 것: 방향 반대(올렸는데 GV 하락/반대), 포화(GV>=250), 두 측정 사이 사람이 값을 바꾼 경우, 시간 간격 6시간 초과, 파라미터 변화 8% 미만, 중간 수동수정(fix).
+- 조명·색별 중앙값을 지수로 사용. 탑/바텀이 각 10회 이상이고 0.1 이상 차이나면 따로 둠.
+- 검증: PC·모델 단위로 빼고 예측하는 교차검증. 1회 보정 후 ±10 적중 45% -> 56%, 2차 보정(secant) 34% -> 57%.
+- 한계: 로그 편차가 커서(사분위 폭 약 0.3) 더 이상 정밀화하기 어렵다. 포화 근처와 값이 1~3 인 작은 정수 파라미터는 양자화 때문에 부정확.
+
+## 4. 로그 CSV 컬럼
+time,pc,version,model,kind,item,file,light,ch,key,material,attempt,action,target_gv,cur_gv,gv_ok,prev_gv,r_gv,b_gv,exponent,exp_mode,align_ratio,ratio,anchor,anchor_before,anchor_after,scale,params_before,params_after
+action: ok | ok_manual | correct | no_change | fix
+
+## 5. 실제 코드 (light_spec_core.py 발췌)
+```python
+import math
+MAX_VALUE = 1024
+TOLERANCE = 10
+MIN_EXPONENT = 0.08
+DEFAULT_EXPONENT = 0.5
+COLORS = ('W','R','G','B')
+DEFAULT_EXPONENT = 0.5
+DEFAULT_EXPONENTS = {
+    ("BT", 0, "W"): 0.55, ("BT", 0, "R"): 0.55,
+    ("BT", 1, "R"): 0.31, ("BT", 1, "G"): 0.45, ("BT", 1, "B"): 0.40,
+    ("BT", 2, "R"): 0.91, ("BT", 2, "G"): 0.60, ("BT", 2, "B"): 0.76,
+    ("ABF", 0, "G"): 0.43, ("ABF", 1, "G"): 0.84, ("ABF", 2, "G"): 0.26,
+}
+# 탑/바텀 장비가 서로 다르게 반응하는 조명(로그에서 각 10회 이상, 차이 0.1 이상)만 따로 둔다: (프리셋 id, Page index, 색)
+GROUP_EXPONENTS = {
+    ("BT_TOP", 1, "R"): 0.12, ("BT_BOTTOM", 1, "R"): 0.34,
+    ("BT_TOP", 1, "B"): 0.23, ("BT_BOTTOM", 1, "B"): 0.43,
+}
+# 2호기 측정 시트(measure_BT_2호기.xlsx / measure_ABF_1.xlsx)에서 구한 이전 기본값 (fit_exponents.py 검증용)
+SHEET_EXPONENTS = {
+    ("BT", 0, "W"): 0.51, ("BT", 0, "R"): 0.51,
+    ("BT", 1, "R"): 0.21, ("BT", 1, "G"): 0.37, ("BT", 1, "B"): 0.35,
+    ("BT", 2, "R"): 0.94, ("BT", 2, "G"): 0.59, ("BT", 2, "B"): 0.72,
+}
+RATIO_TOL = 0.03        # 규격 비율 허용 오차(앵커 대비). ABF 처럼 값이 큰(수백) 조명에서 8% 는 30 가까이 어긋나도 통과해서 3% 로 좁혔다
+SECANT_MIN_GV, SECANT_MAX_GV = 5, 250   # 직전 시도와의 기울기(실측 지수)를 믿을 수 있는 GV 범위 (255 포화 제외)
+
+def exponent_for(kind, page, color, overrides=None, group=""):
+    key = (kind, page, color)
+    if overrides and key in overrides:
+        return max(overrides[key], MIN_EXPONENT)
+    if group and (group, page, color) in GROUP_EXPONENTS:
+        return max(GROUP_EXPONENTS[(group, page, color)], MIN_EXPONENT)
+    e = DEFAULT_EXPONENTS.get(key) or DEFAULT_EXPONENTS.get((kind, page, "G"), DEFAULT_EXPONENT)
+    return max(e, MIN_EXPONENT)
+
+def is_ok(cur_gv, target, tol=TOLERANCE):
+    return abs(cur_gv - target) <= tol
+
+def calc_new_value(cur_param, cur_gv, target, exponent):
+    """GV = k*P^e 모델을 로그 공간에서 풀어 새 파라미터(정수)를 구한다.
+
+    덧셈(+N)이 아니라 비율로 계산하므로 베이스가 작은 값(예: 4)과 큰 값(예: 300)에서
+    같은 보정량이 극단적으로 다른 영향을 주는 문제가 생기지 않는다. 정수 반올림 시에는
+    floor/ceil 중 예측 GV가 목표에 더 가까운 쪽을 고르고, 허용 오차를 벗어났다면 최소 ±1은 움직인다.
+    """
+    if cur_gv <= 0 or target <= 0:
+        return cur_param
+    if cur_param <= 0:   # 0이면 비율 계산 불가 -> 상승 시 1부터 시작
+        return 1 if target > cur_gv else 0
+    ratio = (target / cur_gv) ** (1.0 / exponent)
+    exact = cur_param * ratio
+
+    def predicted(p):
+        return cur_gv * (max(p, 1e-9) / cur_param) ** exponent
+
+    # 켜져 있던 조명(cur_param>0)을 보정 때문에 0(꺼짐)으로 만들지는 않는다: 최소 1
+    lo = 1 if cur_param > 0 else 0
+    cands = {min(MAX_VALUE, max(lo, math.floor(exact))), min(MAX_VALUE, max(lo, math.ceil(exact)))}
+    best = min(cands, key=lambda p: abs(predicted(p) - target))
+    if best == cur_param and abs(cur_gv - target) > 0:
+        best = cur_param + (1 if target > cur_gv else -1)
+        best = min(max(best, lo), MAX_VALUE)
+    return int(best)
+
+def anchor_row(e):
+    """보정 기준이 되는 앵커 채널의 첫 행."""
+    anchor = e.anchor_key() if e.ratio else e.keys()[0]
+    return e.rows_of(anchor)[0]
+
+def secant_exponent(base, prev_gv, prev_param, cur_gv, cur_param):
+    """직전 시도(prev)와 지금(cur)의 실측 기울기 ln(GV 비)/ln(파라미터 비) 로 기본 지수를 보정한다.
+
+    같은 조명이라도 PC/장비마다 반응이 달라, 첫 보정이 빗나간 뒤의 두 번째 보정에는 방금 잰 기울기가 가장 정확하다
+    (로그 70건 검증: 2차 보정 적중 34% → 57%). 파라미터를 올렸는데 GV 가 내려간 것 같은 쓰레기 측정,
+    포화(GV>=250) 근처 값, 파라미터가 안 변한 경우는 쓰지 않고, 기본값의 0.5~2배 안으로 제한한다. 없으면 None.
+    """
+    try:
+        if not (SECANT_MIN_GV <= prev_gv < SECANT_MAX_GV and SECANT_MIN_GV <= cur_gv < SECANT_MAX_GV):
+            return None
+        if prev_param <= 0 or cur_param <= 0 or prev_param == cur_param:
+            return None
+        d_p, d_g = math.log(cur_param / prev_param), math.log(cur_gv / prev_gv)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+    if d_p * d_g <= 0 or abs(d_p) < 0.08:       # 방향이 반대(쓰레기)이거나 변화가 너무 작아 노이즈뿐
+        return None
+    return min(2 * base, max(0.5 * base, d_g / d_p))
+
+def exponent_info(e, exponents=None):
+    """(지수, 출처) — 출처: 'table'(기본표/설정 파일) | 'secant'(직전 시도 실측 반영). 2차 이상 시도에서만 secant."""
+    base = exponent_for(e.kind, e.page, next((g for g in [e.gid] if g in COLORS), "G"), exponents, e.group)
+    if e.attempt > 1 and e.prev_gv is not None and e.prev_param is not None and e.cur_gv is not None and e.rows:
+        sec = secant_exponent(base, e.prev_gv, e.prev_param, e.cur_gv, anchor_row(e).value)
+        if sec is not None:
+            return max(sec, MIN_EXPONENT), "secant"
+    return base, "table"
+
+def entry_exponent(e, exponents=None):
+    """항목(조명 묶음)의 반응 지수. BT 는 색(gid), ABF 는 G 기준."""
+    return exponent_info(e, exponents)[0]
+
+def apply_corrections(entries, exponents=None, align_ratio=True):
+    """OK가 아니고 현재 GV가 입력된 항목의 new_value를 채운다. 변경된 항목 수 반환.
+
+    배율은 앵커 채널(비율 1) 기준으로 비선형 모델로 구하고, 프리셋 비율이 있으면
+    다른 각도/색 채널은 `앵커 새 값 × 비율`로 계산해 비율을 정확히 유지한다(없으면 같은 배율로 비례).
+    """
+    changed = 0
+    for e in entries:
+        if e.ok or e.cur_gv is None or not e.rows or e.mismatches():
+            continue    # 좌/우 값이 다른 항목은 먼저 값을 통일(apply_fixes)한 뒤 재측정해야 한다
+        use_ratio = align_ratio and e.ratio_usable()
+        anchor = e.anchor_key() if e.ratio else e.keys()[0]
+        arow = e.rows_of(anchor)[0]
+        if arow.value <= 0:
+            continue
+        exp, e.exp_mode = exponent_info(e, exponents)
+        new_a = calc_new_value(arow.value, e.cur_gv, e.target, exp)
+        # 가장 큰 채널이 MAX_VALUE 를 넘지 않도록 앵커를 제한 (넘으면 비율이 깨지므로 클램프 대신 전체를 축소)
+        def factor(r):      # 앵커 대비 이 채널의 배수: 규격 비율이 있으면 그 비율, 없으면(규격에 없는 채널) 현재 비율
+            k = rkey(r.color, r.angle)
+            return e.ratio[k] / e.ratio[anchor] if use_ratio and e.ratio.get(k, 0) > 0 else r.value / arow.value
+        top = max(factor(r) for r in e.rows)
+        new_a = min(new_a, int(MAX_VALUE / top))
+        if new_a == arow.value and not use_ratio:
+            continue
+        scale = new_a / arow.value
+        any_change = False
+        for r in e.rows:
+            if r.value == 0:
+                continue
+            nv = new_a * factor(r) if use_ratio and e.ratio.get(rkey(r.color, r.angle), 0) > 0 else r.value * scale
+            r.new_value = min(MAX_VALUE, max(1, round(nv)))
+            any_change |= r.new_value != r.value
+        if not any_change:
+            for r in e.rows:
+                r.new_value = None
+            continue
+        changed += 1
+    return changed
+```
+
+## 6. 참고: 로그 분석 스크립트
+`analyze_log.py` (pairs/recommend/crossval 함수) 도 같이 넘기면 된다. 파일: analyze_log.py
