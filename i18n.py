@@ -2,7 +2,7 @@
 
 t("키", 이름=값, ...) 로 현재 언어의 문구를 가져온다. 새 문구는 TEXT 에 세 언어를 함께 추가한다.
 """
-VERSION = "2026.12.1-11"
+VERSION = "2026.12.2-12"
 LANGS = {"ko": "한국어", "zh": "繁體中文", "vi": "Tiếng Việt"}
 _lang = "ko"
 
@@ -69,6 +69,19 @@ TEXT = {
                       "目標 GV 輸入不正確：{text}\n請以「材質=GV(1~255)」格式輸入，例：AU=195, OSP=140",
                       "GV mục tiêu không hợp lệ: {text}\nNhập dạng 'vật liệu=GV(1~255)'. Ví dụ: AU=195, OSP=140"),
     "cu_err_title": ("입력 오류", "輸入錯誤", "Lỗi nhập"),
+    "sync_ok": ("🔄 공유 설정 동기화됨 ({time})", "🔄 共用設定已同步（{time}）", "🔄 Đã đồng bộ cài đặt chung ({time})"),
+    "sync_offline": ("⚠ 공유 폴더 연결 안 됨 — 이 PC 설정으로 동작 (연결되면 자동으로 합쳐짐)",
+                     "⚠ 無法連線共用資料夾 — 以本機設定運作（連線後自動合併）",
+                     "⚠ Không kết nối được thư mục chung — dùng cài đặt máy này (tự gộp khi kết nối lại)"),
+    "sync_busy": ("⚠ 다른 PC 가 공유 설정을 쓰는 중 — 잠시 후 다시 동기화", "⚠ 其他電腦正在寫入共用設定 — 稍後再同步",
+                  "⚠ Máy khác đang ghi cài đặt chung — sẽ đồng bộ lại sau"),
+    "upd_title": ("프로그램 업데이트", "程式更新", "Cập nhật chương trình"),
+    "upd_ask": ("새 버전 v{new} 이 있습니다 (현재 v{cur}).\n{notes}\n\n지금 업데이트하고 다시 시작할까요?",
+                "有新版本 v{new}（目前 v{cur}）。\n{notes}\n\n要立即更新並重新啟動嗎？",
+                "Có phiên bản mới v{new} (hiện tại v{cur}).\n{notes}\n\nCập nhật và khởi động lại ngay?"),
+    "upd_done": ("v{v} 로 업데이트되었습니다.", "已更新至 v{v}。", "Đã cập nhật lên v{v}."),
+    "upd_fail": ("업데이트 실패 (지금 버전으로 계속 사용합니다): {err}", "更新失敗（繼續使用目前版本）：{err}",
+                 "Cập nhật thất bại (tiếp tục dùng phiên bản hiện tại): {err}"),
     "item_dup": ("이미 있는 항목 이름입니다.", "已有相同名稱的項目。", "Tên mục này đã tồn tại."),
     "item_del_title": ("항목 삭제", "刪除項目", "Xóa mục"),
     "item_del_ask": ("'{name}' 항목을 목록에서 삭제할까요?\n(파일은 삭제되지 않습니다)",

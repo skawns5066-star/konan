@@ -6,15 +6,19 @@
 """
 import os
 import re
+import subprocess
+import sys
 import tkinter as tk
 from datetime import datetime
 from tkinter import filedialog, font as tkfont, ttk
 
 import light_spec_core as core
+import lgv_sync as sync
 import i18n
 from i18n import LANGS, FONT_CANDIDATES, get_lang, set_lang, t
 
-VERSION = "2026.12.1-11"
+VERSION = "2026.12.2-12"
+UPDATE_CHECK_MIN = 10      # 메인 화면에서 새 버전을 확인하는 최소 간격(분)
 KIND_TITLE = {"BT": "BT (Strip)", "ABF": "ABF (Unit)"}
 DEFAULT_FONT_SIZE = 18      # 기존(9pt)의 2배
 MIN_FONT, MAX_FONT = 10, 36
@@ -184,6 +188,8 @@ class App(tk.Tk):
         super().__init__()
         self.presets = core.load_presets()
         self.cfg = core.load_config()
+        self.site = sync.load_site()
+        self.sync_status, self.last_update_check = "", datetime.now()
         set_lang(self.cfg.get("lang", "ko"))
         self.set_title()
         self.setup_window()
@@ -199,11 +205,7 @@ class App(tk.Tk):
         self.backup = tk.BooleanVar(value=self.cfg.get("backup", True))
         self.align = tk.BooleanVar(value=self.cfg.get("align_ratio", True))
         self.lang_var = tk.StringVar(value=get_lang())
-        # 설정 파일 예: "exponents": {"BT|1|G": 0.7}  (종류|Page index|색)
-        self.exponents = {}
-        for k, v in self.cfg.get("exponents", {}).items():
-            kind, page, color = k.split("|")
-            self.exponents[(kind, int(page), color)] = float(v)
+        self.do_sync()
         self.unlocked = False      # 목표 GV 수정 잠금 해제 상태 (화면을 벗어나면 다시 잠김)
         self.fit_fn, self._fit_job = None, None
         self.container = ttk.Frame(self)
@@ -212,14 +214,54 @@ class App(tk.Tk):
         self.show_main()
         self.after(300, self.check_versions)
 
+    def load_exponents(self):
+        # 설정 파일 예: "exponents": {"BT|1|G": 0.7}  (종류|Page index|색)
+        self.exponents = {}
+        for k, v in self.cfg.get("exponents", {}).items():
+            kind, page, color = k.split("|")
+            self.exponents[(kind, int(page), color)] = float(v)
+
+    # ------------------------------------------------------------ 여러 PC 동기화 / 자체 업데이트
+    def do_sync(self):
+        """공유 폴더(site.json 의 shared_dir)와 항목 목록·목표 GV·비밀번호 등을 합친다. 연결이 안 되면 이 PC 설정으로 계속."""
+        st = sync.sync(self.cfg, self.site.get("shared_dir", ""), log_file=core.log_path())
+        if st != "off":
+            core.save_config(self.cfg)
+        self.default_target.set(self.cfg.get("default_target", core.DEFAULT_TARGET))
+        self.load_exponents()
+        self.sync_state = st
+        self.sync_status = {"ok": t("sync_ok", time=datetime.now().strftime("%H:%M")), "offline": t("sync_offline"),
+                            "busy": t("sync_busy"), "off": ""}[st]
+        return st
+
+    def maybe_update(self):
+        """메인 화면에서 (10분 간격) 배포 폴더의 새 버전을 확인하고, 사용자가 원하면 업데이트 후 다시 시작한다."""
+        if (datetime.now() - self.last_update_check).total_seconds() < UPDATE_CHECK_MIN * 60:
+            return
+        self.last_update_check = datetime.now()
+        info = sync.check_update(self.site.get("release_dir", ""), VERSION)
+        if info and self.ask_yes_no(t("upd_title"), t("upd_ask", new=info["version"], cur=VERSION, notes=info.get("notes", ""))):
+            try:
+                sync.apply_update(self.site["release_dir"], info, old_version=VERSION)
+            except (OSError, ValueError) as ex:
+                self.error(t("upd_title"), t("upd_fail", err=ex))
+                return
+            self.cfg["just_updated"] = info["version"]
+            self.persist()
+            self.destroy()
+            restart()
+
     def set_title(self):
         self.title(f"{t('app_title')}   [v{VERSION}]")
 
     def check_versions(self):
         """프로그램 파일 일부만 새것으로 복사된 경우를 바로 알려준다."""
-        if len({VERSION, core.VERSION, getattr(i18n, "VERSION", "?")}) > 1:
+        if self.cfg.pop("just_updated", None):
+            core.save_config(self.cfg)
+            self.info(t("upd_title"), t("upd_done", v=VERSION))
+        if len({VERSION, core.VERSION, sync.VERSION, getattr(i18n, "VERSION", "?")}) > 1:
             self.error("Version", f"light_gv_tool.py: {VERSION}\nlight_spec_core.py: {core.VERSION}\n"
-                       f"i18n.py: {getattr(i18n, 'VERSION', '?')}\n\n"
+                       f"lgv_sync.py: {sync.VERSION}\ni18n.py: {getattr(i18n, 'VERSION', '?')}\n\n"
                        "파일 버전이 서로 다릅니다. 5개 파일을 모두 새로 복사하세요.\n"
                        "檔案版本不一致，請重新複製全部 5 個檔案。\n"
                        "Các tệp có phiên bản khác nhau. Hãy sao chép lại cả 5 tệp.")
@@ -335,7 +377,7 @@ class App(tk.Tk):
             self.error(t("pwc_title"), t("pwc_mismatch"))
             return
         core.set_password(self.cfg, new)
-        core.save_config(self.cfg)
+        self.persist()                  # 공유 폴더에도 반영 -> 13대 모두 같은 비밀번호
         self.info(t("pwc_title"), t("pwc_done"))
 
     def clear(self):
@@ -349,10 +391,13 @@ class App(tk.Tk):
                         default_target=self.default_target.get(), backup=self.backup.get(),
                         align_ratio=self.align.get())
         core.save_config(self.cfg)
+        self.do_sync()
 
     # ------------------------------------------------------------ 1. 메인 화면
     def show_main(self):
         self.unlocked = False
+        self.do_sync()                  # 다른 PC 에서 추가/수정한 항목을 받아온다
+        self.maybe_update()
         self.clear()
         self.apply_fonts()
         top = ttk.Frame(self.container, padding=8)
@@ -391,6 +436,9 @@ class App(tk.Tk):
         ttk.Label(tools2, text="    " + t("font_size")).pack(side="left")
         ttk.Button(tools2, text="A−", width=3, command=lambda: self.change_font(-2)).pack(side="left", padx=(6, 2))
         ttk.Button(tools2, text="A+", width=3, command=lambda: self.change_font(2)).pack(side="left")
+        if self.sync_status:
+            ttk.Label(tools2, text="    " + self.sync_status,
+                      foreground="#0a7a0a" if self.sync_state == "ok" else "#a05000").pack(side="left")
 
         nb = ttk.Notebook(self.container)
         nb.pack(fill="both", expand=True, padx=8, pady=8)
@@ -894,5 +942,30 @@ class App(tk.Tk):
         return str(path) if path else ""
 
 
+def restart():
+    """업데이트 후 다시 시작: LightGV.bat 으로 실행했으면 종료 코드 3 (bat 이 다시 실행), 아니면 새 프로세스로 실행."""
+    if os.environ.get("LIGHTGV_LAUNCHER"):
+        sys.exit(sync.UPDATE_EXIT_CODE)
+    subprocess.Popen([sys.executable, os.path.abspath(__file__)], cwd=os.path.dirname(os.path.abspath(__file__)))
+    sys.exit(0)
+
+
+def startup_update():
+    """프로그램을 켤 때(아직 작업 전) 새 버전이 있으면 묻지 않고 업데이트하고 다시 시작한다. 실패하면 지금 버전으로 계속."""
+    site = sync.load_site()
+    info = sync.check_update(site.get("release_dir", ""), VERSION)
+    if not info:
+        return
+    try:
+        sync.apply_update(site["release_dir"], info, old_version=VERSION)
+    except (OSError, ValueError):
+        return
+    cfg = core.load_config()
+    cfg["just_updated"] = info["version"]
+    core.save_config(cfg)
+    restart()
+
+
 if __name__ == "__main__":
+    startup_update()
     App().mainloop()
