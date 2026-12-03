@@ -22,17 +22,26 @@ import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-PCS = [
-    ("1호기 탑1", "192.168.0.11"),
-    ("1호기 탑2", "192.168.0.12"),
-    ("1호기 바텀", "192.168.0.13"),
-    ("2호기 탑1", "192.168.0.16"),
-    ("2호기 탑2", "192.168.0.17"),
-    ("2호기 바텀", "192.168.0.18"),
-    ("3호기 탑1", "192.168.0.21"),
-    ("3호기 탑2", "192.168.0.22"),
-    ("3호기 바텀", "192.168.0.23"),
-]
+# 장비 종류별 PC 목록. 원본과 대상은 같은 종류 안에서만 고른다.
+PC_GROUPS = {
+    "STRIP": [
+        ("1호기 탑1", "192.168.0.11"),
+        ("1호기 탑2", "192.168.0.12"),
+        ("1호기 바텀", "192.168.0.13"),
+        ("2호기 탑1", "192.168.0.16"),
+        ("2호기 탑2", "192.168.0.17"),
+        ("2호기 바텀", "192.168.0.18"),
+        ("3호기 탑1", "192.168.0.21"),
+        ("3호기 탑2", "192.168.0.22"),
+        ("3호기 바텀", "192.168.0.23"),
+    ],
+    "UNIT": [
+        ("1호기 탑", "192.168.0.26"),
+        ("1호기 바텀", "192.168.0.27"),
+        ("2호기 탑", "192.168.0.31"),
+        ("2호기 바텀", "192.168.0.32"),
+    ],
+}
 
 # 항목명 -> (공유명, 하위 폴더, 모델명 접미사)
 ITEMS = {
@@ -166,7 +175,10 @@ class Wizard(tk.Tk):
         self.dst_model_var = tk.StringVar()
         self.item_vars = {k: tk.BooleanVar(value=False) for k in ITEMS}
         self.src_var = tk.StringVar()
-        self.dst_vars = [tk.BooleanVar(value=False) for _ in PCS]
+        self.group_var = tk.StringVar(value="STRIP")
+        self.group = "STRIP"
+        self.pcs = PC_GROUPS["STRIP"]
+        self.dst_vars = []
         self.log_queue = queue.Queue()
         self.running = False
         self.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -216,6 +228,13 @@ class Wizard(tk.Tk):
     def show_step1(self):
         self.reset_view("[Step 1] 모델명 입력 및 원본 선택")
         f = self.body
+        ttk.Label(f, text="장비 종류").pack(anchor="w")
+        gf = ttk.Frame(f)
+        gf.pack(anchor="w", pady=(2, 8))
+        for g in PC_GROUPS:
+            ttk.Radiobutton(gf, text=g, value=g, variable=self.group_var,
+                            command=self.on_group_change).pack(side="left", padx=(0, 14))
+
         ttk.Label(f, text="원본 모델명 (예: 7P05-T33, '-00'은 입력하지 않습니다)").pack(anchor="w")
         ttk.Entry(f, textvariable=self.model_var, width=30).pack(anchor="w", pady=(2, 6))
         ttk.Label(f, text="대상 모델명 (다른 모델로 복사할 때만 입력, 예: 7P05-R96 / 비우면 원본과 동일)").pack(anchor="w")
@@ -227,9 +246,14 @@ class Wizard(tk.Tk):
 
         ttk.Label(f, text="원본 PC").pack(anchor="w", pady=(10, 0))
         cb = ttk.Combobox(f, textvariable=self.src_var, state="readonly", width=34,
-                          values=[pc_label(p) for p in PCS])
+                          values=[pc_label(p) for p in PC_GROUPS[self.group_var.get()]])
         cb.pack(anchor="w", pady=2)
         self.add_button("다음", self.on_step1_next)
+
+    def on_group_change(self):
+        """장비 종류를 바꾸면 PC 목록이 달라지므로 선택한 원본 PC를 지우고 화면을 다시 그린다."""
+        self.src_var.set("")
+        self.show_step1()
 
     def on_step1_next(self):
         model = self.model_var.get().strip()
@@ -237,7 +261,9 @@ class Wizard(tk.Tk):
         if dst_model.lower() == model.lower():
             dst_model = model  # 대문자/소문자만 다른 경우도 같은 모델로 취급 (원본 삭제 방지)
         items = [k for k, v in self.item_vars.items() if v.get()]
-        idx = next((i for i, p in enumerate(PCS) if pc_label(p) == self.src_var.get()), None)
+        group = self.group_var.get()
+        pcs = PC_GROUPS[group]
+        idx = next((i for i, p in enumerate(pcs) if pc_label(p) == self.src_var.get()), None)
         if not model:
             return messagebox.showwarning("입력 확인", "모델명을 입력하세요.")
         if any(c in name for name in (model, dst_model) for c in '\\/:*?"<>|'):
@@ -247,9 +273,10 @@ class Wizard(tk.Tk):
         if idx is None:
             return messagebox.showwarning("입력 확인", "원본 PC를 선택하세요.")
 
-        self.model, self.dst_model, self.items, self.src_pc = model, dst_model, items, PCS[idx]
+        self.model, self.dst_model, self.items, self.src_pc = model, dst_model, items, pcs[idx]
+        self.group, self.pcs = group, pcs
         # Step 2: 1차 확인
-        msg = f"{pc_label(self.src_pc)}의 [{', '.join(items)}] 항목을 복사하시겠습니까?"
+        msg = f"[{group}] {pc_label(self.src_pc)}의 [{', '.join(items)}] 항목을 복사하시겠습니까?"
         if dst_model != model:
             msg += f"\n\n모델명: {model} -> {dst_model}"
         if messagebox.askyesno("1차 확인", msg):
@@ -268,7 +295,8 @@ class Wizard(tk.Tk):
     def show_step3(self):
         self.reset_view("[Step 3] 대상 PC 선택")
         f = self.body
-        for i, p in enumerate(PCS):
+        self.dst_vars = [tk.BooleanVar(value=False) for _ in self.pcs]
+        for i, p in enumerate(self.pcs):
             ttk.Checkbutton(f, text=pc_label(p), variable=self.dst_vars[i]).pack(anchor="w", padx=12, pady=1)
         btns = ttk.Frame(f)
         btns.pack(anchor="w", pady=8)
@@ -283,7 +311,7 @@ class Wizard(tk.Tk):
             v.set(value)
 
     def on_step3_next(self):
-        targets = [p for p, v in zip(PCS, self.dst_vars) if v.get()]
+        targets = [p for p, v in zip(self.pcs, self.dst_vars) if v.get()]
         if not targets:
             return messagebox.showwarning("입력 확인", "대상 PC를 하나 이상 선택하세요.")
         if self.src_pc in targets and self.dst_model == self.model:
@@ -295,7 +323,7 @@ class Wizard(tk.Tk):
                 return messagebox.showwarning("입력 확인", "복사할 대상 PC가 없습니다.")
         self.targets = targets
         # Step 4: 2차 최종 확인
-        msg = (f"{pc_label(self.src_pc)}의 [{', '.join(self.items)}]을 대상 PC "
+        msg = (f"[{self.group}] {pc_label(self.src_pc)}의 [{', '.join(self.items)}]을 대상 PC "
                f"[{', '.join(pc_label(t) for t in targets)}]로 복사하시겠습니까?")
         if messagebox.askyesno("2차 최종 확인", msg):
             self.show_step5()
@@ -361,7 +389,7 @@ class Wizard(tk.Tk):
 
     def run_copy(self):
         self.log("info", "=" * 50)
-        self.log("info", f"복사 시작 | 모델명: {self.model} -> {self.dst_model} | 원본: {pc_label(self.src_pc)}")
+        self.log("info", f"복사 시작 | 장비: {self.group} | 모델명: {self.model} -> {self.dst_model} | 원본: {pc_label(self.src_pc)}")
         self.log("info", f"항목: {', '.join(self.items)} | 대상: {', '.join(pc_label(t) for t in self.targets)}")
 
         plan = self.make_plan()
