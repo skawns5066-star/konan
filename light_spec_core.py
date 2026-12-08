@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-VERSION = "2026.12.2-12"   # 프로그램 파일(5개)이 모두 같은 버전인지 확인용. 수정할 때마다 세 파일을 같이 올린다.
+VERSION = "2026.12.8-13"   # 프로그램 파일(5개)이 모두 같은 버전인지 확인용. 수정할 때마다 세 파일을 같이 올린다.
 BASE_DIR = r"D:\PxInventory\LIGHT_SPEC"
 TOLERANCE = 10          # 목표 GV ± 10 이내면 OK
 DEFAULT_TARGET = 100    # 목표 GV 기본값 (프리셋/각도/행별로 수정 가능)
@@ -77,6 +77,8 @@ class LightRow:
     new_value: float = None
     page_on: bool = True     # Page Enable
     ch_on: bool = True       # Channel Enable
+    en_span: tuple = None    # 원본 줄에서 Channel Enable 값("0"/"1")의 (시작, 끝). 속성이 없으면 None
+    new_enable: bool = None  # 저장 시 Channel Enable 을 바꿀 때 True(켜기)/False(끄기)
 
     @property
     def light(self):
@@ -135,8 +137,10 @@ def parse_text(text, path="", encoding="utf-8"):
             vm = re.search(r"\bValue\s*=\s*\"([^\"]*)\"", body)
             start = m.start(1) + vm.start(1)
             ch_on = at.get("Enable", "1") != "0"
+            em = re.search(r"\bEnable\s*=\s*\"([^\"]*)\"", body)
+            en = (m.start(1) + em.start(1), m.start(1) + em.end(1)) if em else None
             rows.append(LightRow(set_idx, page, int(value) if value == int(value) else value, angle, color,
-                                 page_on and ch_on, i, (start, start + len(vm.group(1))), None, page_on, ch_on))
+                                 page_on and ch_on, i, (start, start + len(vm.group(1))), None, page_on, ch_on, en))
     return ParsedFile(path, lines, rows, encoding, newline)
 
 
@@ -181,14 +185,18 @@ def find_kind_file(model_dir, kind):
 
 
 def save_file(parsed, backup):
-    """new_value가 지정된 행의 Value만 제자리 치환해 저장. 백업 파일 경로(없으면 None) 반환."""
+    """new_value / new_enable 이 지정된 행의 Value·Enable 숫자만 제자리 치환해 저장. 백업 파일 경로(없으면 None) 반환.
+    한 줄에 채널이 여러 개 있어도 위치가 밀리지 않도록 같은 줄 안에서는 뒤쪽부터 바꾼다."""
     lines = list(parsed.lines)
-    for r in sorted(parsed.rows, key=lambda r: r.line_no):
-        if r.new_value is None:
-            continue
-        line, (a, b) = lines[r.line_no], r.span
-        nv = int(r.new_value) if r.new_value == int(r.new_value) else r.new_value
-        lines[r.line_no] = line[:a] + str(nv) + line[b:]
+    edits = []                    # (줄, 시작, 끝, 새 문자열)
+    for r in parsed.rows:
+        if r.new_value is not None:
+            nv = int(r.new_value) if r.new_value == int(r.new_value) else r.new_value
+            edits.append((r.line_no, *r.span, str(nv)))
+        if r.new_enable is not None and r.en_span and r.new_enable != r.ch_on:
+            edits.append((r.line_no, *r.en_span, "1" if r.new_enable else "0"))
+    for ln, a, b, txt in sorted(edits, key=lambda x: (x[0], -x[1])):
+        lines[ln] = lines[ln][:a] + txt + lines[ln][b:]
     bak = None
     if backup:
         bak = f"{parsed.path}.bak_{datetime.now():%Y%m%d_%H%M%S}"
@@ -374,6 +382,7 @@ class Entry:
     light_no: int = 0        # 조명 번호 (화면에서 언어별 라벨을 만들 때 사용)
     preset_name: str = ""    # 프리셋에 정의된 조명 이름 (예: "1호"), 없으면 ""
     ch: str = ""             # GV 기준 채널 (R/G/B/W)
+    off_rows: list = field(default_factory=list)   # 같은 조명·색 중 파일에서 꺼져 있는(Channel Enable=0) 채널: 규격 채널이 꺼진 경우를 찾는 데 사용
     group: str = ""          # 프리셋 id (BT_TOP 등): 탑/바텀별 반응 지수 선택용
     prev_param: float = None  # 직전 시도에서 측정했을 때의 앵커 파라미터 (직전 GV 와 짝: 실측 기울기 계산용)
     exp_mode: str = "table"  # 이번 보정에 쓴 지수의 출처: table(기본표) | secant(직전 시도 실측으로 보정)
@@ -437,11 +446,27 @@ class Entry:
     def ratio_text(self):
         if not self.ratio:
             return "-"
-        return ":".join(str(self.ratio[k]) for k in self.keys() if k in self.ratio)
+        # 규격 전체 비율(파일에서 꺼진 규격 채널 포함)을 색·각도 순으로 표시
+        ks = sorted((k for k, v in self.ratio.items() if v > 0), key=lambda k: (k[0], int(k[1:])))
+        return ":".join(f"{self.ratio[k]:g}" for k in ks)
 
     def spec_keys(self):
-        """사용 중인 키 중 규격(프리셋)에 비율이 정해진 키. 규격에 없는 채널(예: 2호에 켜져 있는 W0°)은 제외."""
+        """사용 중인 키 중 규격(프리셋)에 비율이 정해진 키. 비율 계산의 기준은 이 키들만 쓴다."""
         return [k for k in self.keys() if self.ratio.get(k, 0) > 0]
+
+    def extra_keys(self):
+        """켜져 있지만 규격에 없는 채널 (예: 규격 B30:B60=1:2 인데 B0° 도 켜져 있음) -> 끄기(Enable=0) 권장."""
+        if not any(v > 0 for v in self.ratio.values()):
+            return []
+        return [k for k in self.keys() if self.ratio.get(k, 0) <= 0]
+
+    def off_rows_of(self, key):
+        return [r for r in self.off_rows if rkey(r.color, r.angle) == key]
+
+    def missing_keys(self):
+        """규격에 비율이 있는데 파일에서 꺼져 있는 채널 -> 켜기(Enable=1) + 비율대로 값 권장."""
+        on = set(self.keys())
+        return [k for k, v in self.ratio.items() if v > 0 and k not in on and self.off_rows_of(k)]
 
     def ratio_usable(self):
         """규격 비율이 정해진 키가 하나라도 있으면 그 키들로 비율을 점검/재구성할 수 있다.
@@ -452,6 +477,8 @@ class Entry:
         """현재 파일 값이 프리셋 비율과 맞는지 (앵커 대비 ±3%)."""
         if not self.ratio_usable():
             return None
+        if self.extra_keys() or self.missing_keys():      # 규격에 없는 채널이 켜져 있거나 규격 채널이 꺼져 있음
+            return False
         anchor = self.anchor_key()
         a = self.rows_of(anchor)[0].value
         if a <= 0:
@@ -466,6 +493,7 @@ class Entry:
     def ratio_suggestions(self, tol=RATIO_TOL):
         """비율이 규격과 다를 때 맞추기 위한 권장값 {키: 값}. 기준(비율 1) 채널은 그대로 두고 나머지를 맞춘다.
 
+        규격에 없는데 켜진 채널은 0(= 끄기, 값은 그대로 두고 Enable=0), 규격에 있는데 꺼진 채널은 비율대로 계산한 값(= 켜기).
         좌/우 값이 다르면(먼저 통일해야 하므로) 규격 비율이 없거나 이미 맞으면 빈 dict.
         """
         if self.mismatches() or not self.ratio_usable() or self.ratio_matches():
@@ -481,6 +509,10 @@ class Entry:
             want = a * self.ratio[k] / self.ratio[anchor]
             if abs(self.rows_of(k)[0].value - want) > max(1.0, want * tol):
                 out[k] = min(MAX_VALUE, max(0, round(want)))
+        for k in self.missing_keys():
+            out[k] = min(MAX_VALUE, max(1, round(a * self.ratio[k] / self.ratio[anchor])))
+        for k in self.extra_keys():
+            out[k] = 0
         return out
 
     def anchor_key(self):
@@ -536,6 +568,9 @@ def build_entries(kind, parsed, preset=None, saved_targets=None, default_target=
             e = Entry(kind, set_idx, pg, grp["id"], label, members, dict(grp.get("ratio", {})), dict(grp.get("targets", {})))
             e.light_no, e.preset_name, e.ch, e.disabled = pg + 1, (light["name"] if light else ""), ch, page_off
             e.group = (preset or {}).get("_id", "")
+            if not page_off:
+                e.off_rows = [r for r in parsed.rows if (r.set_index, r.page) == page and r.page_on and not r.ch_on
+                              and (grp.get("colors") is None or r.color in grp["colors"])]
             if kind == "ABF":
                 gv = grp.get("gv") or {"G": grp.get("targets", {})}
                 e.channels = {c: {"targets": dict(gv.get(c, {})), "target": default_target, "cur_gv": None, "input": c == "G"}
@@ -565,17 +600,39 @@ def apply_fixes(entry, fixes):
     """값 직접 수정: 좌/우 불일치 통일 + 규격 비율 맞춤. fixes = {키(예 'R30'): 새 값}. 적용한 키 수를 반환.
 
     값이 바뀌는 채널만 new_value 를 채운다. 파일 값이 바뀌므로 이 항목의 GV 보정은 재측정 후로 미룬다.
+    규격에 없는데 켜진 채널: 0 이면 끄기(Enable=0, 값은 그대로 둠), 0 보다 크면 그 값으로 켜 둔다.
+    규격에 있는데 꺼진 채널: 0 보다 크면 그 값으로 켜기(Enable=1), 0 이면 그대로 꺼 둔다.
     """
     n = 0
     valid = set(entry.mismatches()) | set(entry.ratio_suggestions())
+    extra, missing = set(entry.extra_keys()), set(entry.missing_keys())
     for k, v in fixes.items():
         if not 0 <= v <= MAX_VALUE or k not in valid:
             continue
-        for r in entry.rows_of(k):
-            r.new_value = int(v) if r.value != v else None
+        if k in missing:
+            if v <= 0:
+                continue
+            for r in entry.off_rows_of(k):
+                r.new_value = int(v) if r.value != v else None
+                r.new_enable = True
+        elif k in extra and v == 0:
+            for r in entry.rows_of(k):
+                r.new_enable = False
+        else:
+            for r in entry.rows_of(k):
+                r.new_value = int(v) if r.value != v else None
         n += 1
     entry.fixed = n > 0
     return n
+
+
+def fix_kind(entry, key):
+    """화면 안내용: 'off'(규격에 없음 -> 끄기) | 'on'(규격 채널 꺼짐 -> 켜기) | 'value'(값만 수정)."""
+    if key in entry.extra_keys():
+        return "off"
+    if key in entry.missing_keys():
+        return "on"
+    return "value"
 
 
 def anchor_row(e):

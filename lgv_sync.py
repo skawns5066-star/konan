@@ -26,7 +26,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-VERSION = "2026.12.2-12"
+VERSION = "2026.12.8-13"
 APP_DIR = Path(__file__).resolve().parent
 SHARED_FILE = "shared_config.json"
 LOCK_FILE = "shared_config.lock"

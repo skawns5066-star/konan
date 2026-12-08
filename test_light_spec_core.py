@@ -285,21 +285,77 @@ ABF_2HO_XML = """<pixel><Light_Setting><LightSet Index="1">
 
 
 def test_abf_ratio_checked_even_when_file_has_channel_not_in_spec():
-    """ABF 2호 규격은 W30:W60:R75 = 6:5:3. 파일에는 W0°(규격에 없음)가 켜져 있고 R75°는 꺼져 있다."""
+    """ABF 2호 규격은 W30:W60:R75 = 6:5:3. 파일에는 W0°(규격에 없음)가 켜져 있고 R75°는 꺼져 있다 -> 둘 다 규격 위반으로 잡는다."""
     pf = core.parse_text(ABF_2HO_XML)
     e = core.build_entries("ABF", pf, P["ABF_TOP"])[0]
     assert e.spec_keys() == ["W30", "W60"] and e.ratio_usable()
-    assert e.ratio_matches() is False                                  # 200:200 은 6:5 가 아니다
-    assert e.ratio_suggestions() == {"W30": 240}                       # 기준(비율 5)=W60 은 그대로, W30 을 240 으로 유도
-    core.apply_fixes(e, {"W30": 240})
-    assert [(r.angle, r.new_value) for r in e.rows if r.new_value] == [(30, 240)]
-    # GV 보정 시: 규격에 없는 W0° 는 현재 비율대로 같이 움직이고, 규격 키는 6:5 로 맞춰진다
-    e2 = core.build_entries("ABF", pf, P["ABF_TOP"])[0]
-    e2.set_channel_gv("G", 70)
-    assert core.apply_corrections([e2]) == 1
-    nv = {(r.angle): r.new_value for r in e2.rows if r.new_value}
+    assert e.extra_keys() == ["W0"] and e.missing_keys() == ["R75"]
+    assert e.ratio_matches() is False
+    # 기준(비율 5)=W60 은 그대로: W30 -> 240, 꺼진 R75 -> 120 으로 켜기, 규격에 없는 W0 -> 0(끄기)
+    assert e.ratio_suggestions() == {"W30": 240, "R75": 120, "W0": 0}
+    assert core.apply_fixes(e, {"W30": 240, "R75": 120, "W0": 0}) == 3
+    d = tempfile.mkdtemp()
+    p = os.path.join(d, "a.xml")
+    open(p, "w", encoding="utf-8").write(ABF_2HO_XML)
+    pf2 = core.parse_file(p)
+    e2 = core.build_entries("ABF", pf2, P["ABF_TOP"])[0]
+    core.apply_fixes(e2, e2.ratio_suggestions())
+    core.save_file(pf2, backup=False)
+    txt = open(p, encoding="utf-8").read()
+    assert 'Value="100" Angle="0" Color="W" Enable="0"' in txt          # W0 꺼짐 (값은 그대로)
+    assert 'Value="120" Angle="75" Color="R" Enable="1"' in txt         # R75 켜짐 + 비율값
+    assert 'Value="240" Angle="30" Color="W" Enable="1"' in txt
+    e3 = core.build_entries("ABF", core.parse_file(p), P["ABF_TOP"])[0]
+    assert e3.ratio_matches() is True and not e3.ratio_suggestions()
+    # GV 보정 시: 규격 키는 6:5 로 맞춰지고, 규격에 없는 채널이 켜져 있으면 현재 비율대로 같이 움직인다
+    e4 = core.build_entries("ABF", pf, P["ABF_TOP"])[0]
+    e4.set_channel_gv("G", 70)
+    assert core.apply_corrections([e4]) == 1
+    nv = {(r.angle): r.new_value for r in e4.rows if r.new_value}
     assert abs(nv[30] / nv[60] - 6 / 5) < 0.02 and nv[0] / nv[60] - 0.5 < 0.02
 
+
+BT_3HO_B_XML = """<pixel><Light_Setting><LightSet Index="1">
+<Page Index="2" ChannelCount="6" Enable="1">
+<Channel Index="1" Value="84" Angle="0" Color="B" Enable="1"></Channel>
+<Channel Index="5" Value="185" Angle="30" Color="B" Enable="1"></Channel><Channel Index="9" Value="185" Angle="30" Color="B" Enable="1"></Channel>
+<Channel Index="14" Value="370" Angle="60" Color="B" Enable="1"></Channel>
+<Channel Index="18" Value="370" Angle="60" Color="B" Enable="1"></Channel>
+<Channel Index="3" Value="480" Angle="0" Color="R" Enable="1"></Channel>
+</Page></LightSet></Light_Setting></pixel>"""
+
+
+def test_bt_extra_channel_not_in_spec_is_flagged_and_turned_off():
+    """현장 사례(7P05-P38 BT Top): 3호 B 규격 B30:B60=1:2 인데 B0°=84 가 켜져 있었는데 ✓ 로 표시되던 문제."""
+    d = tempfile.mkdtemp()
+    p = os.path.join(d, "LightSpec.xml")
+    open(p, "w", encoding="utf-8").write(BT_3HO_B_XML)
+    pf = core.parse_file(p)
+    e = [x for x in core.build_entries("BT", pf, P["BT_TOP"]) if x.gid == "B"][0]
+    assert e.ratio_matches() is False and e.ratio_suggestions() == {"B0": 0}
+    assert core.fix_kind(e, "B0") == "off" and core.fix_kind(e, "B30") == "value"
+    core.apply_fixes(e, {"B0": 0})
+    core.save_file(pf, backup=False)
+    txt = open(p, encoding="utf-8").read()
+    assert 'Value="84" Angle="0" Color="B" Enable="0"' in txt and txt.count('Enable="1"') == 6
+    e2 = [x for x in core.build_entries("BT", core.parse_file(p), P["BT_TOP"]) if x.gid == "B"][0]
+    assert e2.ratio_matches() is True and e2.keys() == ["B30", "B60"]
+    # 0 대신 값을 입력하면 끄지 않고 그 값으로 켜 둔다 (지우면 그대로)
+    e3 = [x for x in core.build_entries("BT", core.parse_text(BT_3HO_B_XML), P["BT_TOP"]) if x.gid == "B"][0]
+    core.apply_fixes(e3, {"B0": 90})
+    assert [r.new_value for r in e3.rows_of("B0")] == [90] and e3.rows_of("B0")[0].new_enable is None
+
+
+def test_save_handles_two_channels_on_one_line():
+    pf = core.parse_text(BT_3HO_B_XML)
+    for r in pf.rows:
+        if r.angle == 30:
+            r.new_value = 1000
+    lines = list(pf.lines)
+    pf.path = os.path.join(tempfile.mkdtemp(), "x.xml")
+    open(pf.path, "w").write("")
+    core.save_file(pf, backup=False)
+    assert open(pf.path).read().count('Value="1000"') == 2
 
 def test_tuning_log_row_and_csv(tmp_path=None):
     import csv

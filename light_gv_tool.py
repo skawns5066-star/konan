@@ -17,7 +17,7 @@ import lgv_sync as sync
 import i18n
 from i18n import LANGS, FONT_CANDIDATES, get_lang, set_lang, t
 
-VERSION = "2026.12.2-12"
+VERSION = "2026.12.8-13"
 UPDATE_CHECK_MIN = 10      # 메인 화면에서 새 버전을 확인하는 최소 간격(분)
 KIND_TITLE = {"BT": "BT (Strip)", "ABF": "ABF (Unit)"}
 DEFAULT_FONT_SIZE = 18      # 기존(9pt)의 2배
@@ -344,6 +344,22 @@ class App(tk.Tk):
         return t(ex.key, **ex.params) if isinstance(ex, core.SpecFileError) else str(ex)
 
     @staticmethod
+    def fix_desc(e, k):
+        """노란 안내의 채널 설명: 'B0° (84, 규격에 없음)' / 'R75° (꺼짐)' / 'W30° (200)'."""
+        kind = core.fix_kind(e, k)
+        if kind == "on":
+            return f"{k[0]}{k[1:]}° ({t('rt_is_off')})"
+        val = e.rows_of(k)[0].value
+        return f"{k[0]}{k[1:]}° ({val}, {t('rt_not_spec')})" if kind == "off" else f"{k[0]}{k[1:]}° ({val})"
+
+    @staticmethod
+    def fix_after(e, k, v):
+        kind = core.fix_kind(e, k)
+        if kind == "off" and v == 0:
+            return f" ({t('rt_turn_off')})"
+        return f" ({t('rt_turn_on')})" if kind == "on" else ""
+
+    @staticmethod
     def label_of(e):
         """조명/GV 기준 라벨을 현재 언어로 만든다. 예) '1호' -> '1號光源'"""
         name = (re.sub(r"(\d+)\s*호", lambda m: t("light_n", n=m.group(1)), e.preset_name)
@@ -592,7 +608,7 @@ class App(tk.Tk):
                 self.warn(t("mm_title"), t("mm_msg", n=len(bad), lines=lines))
             rat = [(e, k, v) for e in entries for k, v in e.ratio_suggestions().items()]
             if rat:
-                lines = "\n".join(f"  · {self.label_of(e)}  {k[0]}{k[1:]}°: {e.rows_of(k)[0].value} → {v}" for e, k, v in rat)
+                lines = "\n".join(f"  · {self.label_of(e)}  {self.fix_desc(e, k)} → {v}{self.fix_after(e, k, v)}" for e, k, v in rat)
                 self.warn(t("rt_title"), t("rt_msg", n=len(rat), lines=lines))
         self.show_table(kind, item["name"], parsed, entries, prefix, carry)
 
@@ -809,8 +825,10 @@ class App(tk.Tk):
                 for k, want in sug.items():
                     v = tk.StringVar(value=str(want))
                     fix_vars[(i, k)] = v
-                    tk.Label(rt_row, text=f"  {k[0]}{k[1:]}° ({e.rows_of(k)[0].value}) →", bg=bg, fg=fg).pack(side="left")
+                    tk.Label(rt_row, text=f"  {self.fix_desc(e, k)} →", bg=bg, fg=fg).pack(side="left")
                     tk.Entry(rt_row, textvariable=v, width=6, justify="center", bd=2, relief="solid").pack(side="left", padx=(4, 12))
+                if e.extra_keys():          # 규격에 없는 채널: 0 = 끄기
+                    tk.Label(rt_row, text=t("rt_hint_off"), bg=bg, fg=fg).pack(side="left")
         def fit():
             try:
                 self.autofit(grid.winfo_reqwidth, lambda: outer.winfo_width() - vsb.winfo_reqwidth() - 6)
