@@ -1,4 +1,5 @@
 import os
+import shutil
 import stat
 import sys
 import zipfile
@@ -381,44 +382,93 @@ def test_sample_editor_save(home, tmp_path, mapper):
 
 
 # ---------------------------------------------------------------- 공유 동기화
-def test_sync_plan(home, tmp_path):
+def _spec(cat, name, root=None, light="LIGHT0", side="TOP"):
+    return os.path.join(samples.sample_dir(cat, name, root), side, light, "InspectionSpec.xml")
+
+
+def _as_pc(monkeypatch, tmp_path, name):
+    """PC 한 대 = 자기 data 폴더 (견본, 동기화 기록)."""
+    monkeypatch.setenv("PARAMCHECKER_HOME", str(tmp_path / name))
+    os.makedirs(tmp_path / name, exist_ok=True)
+    return str(tmp_path / name / "backup")
+
+
+def test_auto_sync_between_two_pcs(monkeypatch, tmp_path):
+    C = samples.CAT_CORRECT
     share = str(tmp_path / "share" / "ParamChecker")
-    make_side(samples.sample_dir(samples.CAT_CORRECT, "A", os.path.join(share, "specs")), "TOP")
-    make_side(samples.sample_dir(samples.CAT_CORRECT, "B", os.path.join(share, "specs")), "TOP")
+    sroot = os.path.join(share, "specs")
     write(os.path.join(share, "mapping", "SpecParameter.xml"), "<P/>")
-    st = sync.load_state()
-    ch = sync.plan_sync(share, st)
-    assert sorted((c.kind, c.rel) for c in ch) == [("new", "mapping/SpecParameter.xml"),
-                                                  ("new", "정확한파라미터/A"), ("new", "정확한파라미터/B")]
-    done, failed, _ = sync.apply_sync(ch, str(tmp_path / "bk"), st)
-    assert len(done) == 3 and not failed
-    assert sync.plan_sync(share) == []
-    # 공유 쪽 A 수정 -> 갱신, 로컬 B 수정 + 공유 B 수정 -> 충돌
-    pa = os.path.join(share, "specs", samples.CAT_CORRECT, "A", "TOP", "LIGHT0", "InspectionSpec.xml")
-    write(pa, SPEC.replace("40.00000", "41.00000"))
-    write(os.path.join(share, "specs", samples.CAT_CORRECT, "B", "TOP", "LIGHT0", "InspectionSpec.xml"),
-          SPEC.replace("40.00000", "42.00000"))
-    write(os.path.join(samples.sample_dir(samples.CAT_CORRECT, "B"), "TOP", "LIGHT0", "InspectionSpec.xml"),
-          SPEC.replace("40.00000", "43.00000"))
-    st = sync.load_state()
-    ch = {c.rel: c for c in sync.plan_sync(share, st)}
-    assert ch["정확한파라미터/A"].kind == sync.UPDATE and ch["정확한파라미터/A"].use_share
-    assert ch["정확한파라미터/B"].kind == sync.CONFLICT and not ch["정확한파라미터/B"].use_share
-    done, failed, bdir = sync.apply_sync(list(ch.values()), str(tmp_path / "bk"), st)
-    assert read(os.path.join(samples.sample_dir(samples.CAT_CORRECT, "A"), "TOP", "LIGHT0",
-                             "InspectionSpec.xml")) == read(pa)
-    assert b"43.00000" in read(os.path.join(samples.sample_dir(samples.CAT_CORRECT, "B"), "TOP", "LIGHT0",
-                                            "InspectionSpec.xml"))
-    assert os.path.isdir(os.path.join(bdir, samples.CAT_CORRECT, "A"))
-    assert sync.plan_sync(share) == []        # 충돌에서 이 PC 것을 고르면 다시 묻지 않음
-    # 로컬만 고친 경우: 받지 않음
-    write(os.path.join(samples.sample_dir(samples.CAT_CORRECT, "A"), "TOP", "LIGHT1", "InspectionSpec.xml"),
-          SPEC.replace("40.00000", "44.00000"))
-    assert sync.plan_sync(share) == []
-    # 올리기
-    sync.upload_sample(share, samples.CAT_CORRECT, "A")
-    assert sync.plan_sync(share) == []
-    assert os.path.isdir(os.path.join(share, "specs", "_old", samples.CAT_CORRECT))
+
+    # PC A: 견본 추가 -> 자동으로 올라감
+    bk = _as_pc(monkeypatch, tmp_path, "A")
+    make_side(samples.sample_dir(C, "S1"), "TOP")
+    rep = sync.auto_sync(share, bk)
+    assert rep.uploaded == [C + "/S1"] and rep.files == ["mapping/SpecParameter.xml"] and not rep.failed
+    assert read(_spec(C, "S1", sroot)) == read(_spec(C, "S1"))
+
+    # PC B: 시작하면 묻지 않고 받아옴
+    bk = _as_pc(monkeypatch, tmp_path, "B")
+    rep = sync.auto_sync(share, bk)
+    assert rep.downloaded == [C + "/S1"] and rep.changed_local
+    assert not sync.auto_sync(share, bk)               # 두 번째는 할 일 없음
+
+    # PC B 에서 수정 -> 올라감
+    write(_spec(C, "S1"), SPEC.replace("40.00000", "41.00000"))
+    assert sync.auto_sync(share, bk).uploaded == [C + "/S1"]
+    assert b"41.00000" in read(_spec(C, "S1", sroot))
+    assert os.path.isdir(os.path.join(sroot, "_old", C))          # 공유의 이전 것은 보관
+
+    # PC A: 다른 PC 에서 고친 것을 받음 (A 는 안 고쳤음), 이전 것은 백업
+    bk = _as_pc(monkeypatch, tmp_path, "A")
+    rep = sync.auto_sync(share, bk)
+    assert rep.downloaded == [C + "/S1"] and b"41.00000" in read(_spec(C, "S1"))
+    assert os.path.isdir(os.path.join(bk, "_sync"))
+
+    # PC A 에서 이름변경(= 지우고 새로) -> B 에서도 바뀜
+    samples.rename_sample(C, "S1", "S2")
+    rep = sync.auto_sync(share, bk)
+    assert rep.uploaded == [C + "/S2"] and rep.deleted_share == [C + "/S1"]
+    assert samples.list_samples(C, sroot) == ["S2"]
+    bk = _as_pc(monkeypatch, tmp_path, "B")
+    rep = sync.auto_sync(share, bk)
+    assert rep.downloaded == [C + "/S2"] and rep.deleted_local == [C + "/S1"]
+    assert samples.list_samples(C) == ["S2"]
+    assert os.path.isdir(os.path.join(bk, "_deleted_specs", C))   # 지운 것은 백업에 남음
+
+
+def test_auto_sync_both_changed_newer_wins_and_new_pc_takes_share(monkeypatch, tmp_path):
+    C = samples.CAT_CORRECT
+    share = str(tmp_path / "share")
+    sroot = os.path.join(share, "specs")
+    bk = _as_pc(monkeypatch, tmp_path, "A")
+    make_side(samples.sample_dir(C, "S"), "TOP")
+    sync.auto_sync(share, bk)
+    # 같은 견본을 공유(다른 PC)와 이 PC 에서 모두 고침 -> 나중에 고친 쪽
+    write(_spec(C, "S", sroot), SPEC.replace("40.00000", "50.00000"))
+    os.utime(_spec(C, "S", sroot), (1000, 1000))                  # 공유 쪽이 예전
+    write(_spec(C, "S"), SPEC.replace("40.00000", "60.00000"))
+    assert sync.auto_sync(share, bk).uploaded == [C + "/S"]
+    assert b"60.00000" in read(_spec(C, "S", sroot))
+    # 새로 설치한 PC: 같은 이름의 (기본) 견본이 있어도 공유본을 받는다
+    bk = _as_pc(monkeypatch, tmp_path, "NEW")
+    make_side(samples.sample_dir(C, "S"), "TOP")
+    assert sync.auto_sync(share, bk).downloaded == [C + "/S"]
+    assert b"60.00000" in read(_spec(C, "S"))
+    # 공유에서 지워졌는데 이 PC 에서 그 사이 고쳤으면 고친 것을 살려서 다시 올린다
+    shutil.rmtree(samples.sample_dir(C, "S", sroot))
+    write(_spec(C, "S"), SPEC.replace("40.00000", "70.00000"))
+    assert sync.auto_sync(share, bk).uploaded == [C + "/S"]
+
+
+def test_receive_from_usb_folder_only_downloads(home, tmp_path):
+    C = samples.CAT_CORRECT
+    usb = str(tmp_path / "usb")
+    make_side(samples.sample_dir(C, "U", os.path.join(usb, "specs")), "TOP")
+    make_side(samples.sample_dir(C, "LOCAL"), "TOP")
+    rep = sync.receive_from_folder(usb, str(home / "bk"))
+    assert rep.downloaded == [C + "/U"] and not rep.uploaded
+    assert samples.list_samples(C, os.path.join(usb, "specs")) == ["U"]      # USB 에 올리지 않음
+    assert sorted(samples.list_samples(C)) == ["LOCAL", "U"]
 
 
 def test_app_update_detection(tmp_path):

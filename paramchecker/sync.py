@@ -149,124 +149,177 @@ def save_state(st):
         json.dump(st, f, ensure_ascii=False, indent=2)
 
 
-# ---------------------------------------------------------------- 견본/파일 동기화 계획
-NEW, UPDATE, CONFLICT = "new", "update", "conflict"
+# ---------------------------------------------------------------- 견본/파일 자동 동기화
+class SyncReport:
+    def __init__(self):
+        self.downloaded = []      # 공유 -> 이 PC (새 견본 / 다른 PC 에서 고친 견본)
+        self.uploaded = []        # 이 PC -> 공유 (이 PC 에서 추가/고친 견본)
+        self.deleted_local = []   # 다른 PC 에서 지운 견본을 이 PC 에서도 지움 (백업 후)
+        self.deleted_share = []   # 이 PC 에서 지운 견본을 공유에서도 지움 (공유 specs\\_old 에 보관)
+        self.files = []           # 받은 매핑/언어 파일
+        self.failed = []          # (항목, 오류)
+
+    @property
+    def changed_local(self):
+        return bool(self.downloaded or self.deleted_local or self.files)
+
+    def lines(self):
+        out = ["받음: %s" % r for r in self.downloaded] + ["올림: %s" % r for r in self.uploaded]
+        out += ["삭제(다른 PC 에서 지움): %s" % r for r in self.deleted_local]
+        out += ["공유에서 삭제(이 PC 에서 지움): %s" % r for r in self.deleted_share]
+        out += ["파일 받음: %s" % r for r in self.files] + ["실패: %s %s" % f for f in self.failed]
+        return out
+
+    def __bool__(self):
+        return bool(self.downloaded or self.uploaded or self.deleted_local or self.deleted_share
+                    or self.files or self.failed)
 
 
-class Change:
-    def __init__(self, kind, what, rel, share_path, local_path, share_hash):
-        self.kind = kind        # NEW | UPDATE | CONFLICT
-        self.what = what        # "spec" | "file"
-        self.rel = rel          # "정확한파라미터/기본 견본" 또는 "mapping/SpecParameter.xml"
-        self.share_path = share_path
-        self.local_path = local_path
-        self.share_hash = share_hash
-        self.use_share = kind != CONFLICT    # 충돌이면 사용자가 고른다
+def _newest_mtime(folder):
+    """견본 폴더 안 파일 중 가장 최근 수정 시각 (양쪽에서 모두 고친 경우 나중 것을 고르는 데 사용)."""
+    t = 0.0
+    for dp, _dn, fns in os.walk(folder):
+        for fn in fns:
+            try:
+                t = max(t, os.path.getmtime(os.path.join(dp, fn)))
+            except OSError:
+                pass
+    return t
 
 
-def _classify(local_hash, share_hash, last):
-    if local_hash is None:
-        return NEW
-    if local_hash == share_hash:
-        return None
-    if last == local_hash:
-        return UPDATE              # 이 PC 는 마지막 동기화 뒤 안 고쳤음 -> 공유본으로
-    if last == share_hash:
-        return None                # 이 PC 에서 고친 것이 더 새로움 -> 그대로
-    return CONFLICT
+def _copy_dir_replace(src, dst, old_dir=None):
+    """src 폴더로 dst 를 통째로 바꾼다. 임시 폴더에 먼저 복사한 뒤 바꿔서, 중간에 끊겨도 반쪽 견본이 남지 않게 한다.
+    old_dir 를 주면 기존 dst 를 지우지 않고 그곳으로 옮겨 둔다(백업)."""
+    tmp = dst + "~sync"
+    if os.path.isdir(tmp):
+        shutil.rmtree(tmp)
+    shutil.copytree(src, tmp)
+    if os.path.isdir(dst):
+        if old_dir:
+            os.makedirs(os.path.dirname(old_dir), exist_ok=True)
+            shutil.move(dst, old_dir)
+        else:
+            shutil.rmtree(dst)
+    os.rename(tmp, dst)
 
 
-def plan_sync(share, state=None):
-    """공유 폴더와 이 PC 를 비교해 받아올 것 목록. 같은 것은 상태만 갱신."""
+def auto_sync(share, backup_root, state=None):
+    """공유 폴더와 이 PC 의 견본을 양방향으로 자동으로 맞춘다 (묻는 창 없음). 매핑/언어 파일은 공유본을 받는다.
+
+    견본마다 '마지막으로 맞췄을 때의 지문'(state) 과 지금 이 PC / 공유 폴더의 지문을 비교한다.
+      - 한쪽만 바뀜 -> 바뀐 쪽으로 맞춤 (이 PC 가 바뀌었으면 올리고, 공유가 바뀌었으면 받음)
+      - 양쪽 다 바뀜 -> 파일 수정 시각이 나중인 쪽으로 (진 쪽은 백업)
+      - 한 번도 맞춘 적 없는데 양쪽에 있고 다름 -> 공유본을 받음 (새로 설치한 PC 의 기본 견본이 덮어쓰지 않게)
+      - 지운 견본 -> 다른 쪽이 그동안 안 고쳤으면 다른 쪽에서도 지움, 고쳤으면 고친 것을 살림
+    받거나 지우기 전 이 PC 의 견본은 backup\\_sync\\날짜시간 에, 공유 쪽 덮어쓴/지운 견본은 공유 specs\\_old 에 보관.
+    """
     state = state if state is not None else load_state()
-    changes = []
-    sdir = os.path.join(share, "specs")
+    rep = SyncReport()
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    bdir = os.path.join(backup_root, "_sync", stamp)
+    sroot = os.path.join(share, "specs")
     for cat in samples.CATEGORIES:
-        for name in samples.list_samples(cat, sdir):
-            sp = samples.sample_dir(cat, name, sdir)
-            sh = samples.fingerprint(sp)
-            if sh is None:
-                continue
-            lp = samples.sample_dir(cat, name)
-            lh = samples.fingerprint(lp) if os.path.isdir(lp) else None
+        names = set(samples.list_samples(cat)) | set(samples.list_samples(cat, sroot))
+        names |= {k.split("/", 1)[1] for k in state["specs"] if k.split("/", 1)[0] == cat}
+        for name in sorted(names):
             rel = "%s/%s" % (cat, name)
-            kind = _classify(lh, sh, state["specs"].get(rel))
-            if lh == sh:
-                state["specs"][rel] = sh
-            if kind:
-                changes.append(Change(kind, "spec", rel, sp, lp, sh))
+            lp, sp = samples.sample_dir(cat, name), samples.sample_dir(cat, name, sroot)
+            lh = samples.fingerprint(lp) if os.path.isdir(lp) else None
+            sh = samples.fingerprint(sp) if os.path.isdir(sp) else None
+            last = state["specs"].get(rel)
+            old_share = os.path.join(sroot, "_old", cat, "%s_%s" % (name, stamp))
+            try:
+                if lh == sh:
+                    action = None
+                elif lh is None and sh is None:
+                    action = None
+                elif lh is None:                      # 이 PC 에 없음
+                    action = "delete_share" if (last and sh == last) else "download"
+                elif sh is None:                      # 공유에 없음
+                    action = "delete_local" if (last and lh == last) else "upload"
+                elif last is None:
+                    action = "download"
+                elif lh == last:
+                    action = "download"
+                elif sh == last:
+                    action = "upload"
+                else:                                 # 양쪽 다 고침
+                    action = "upload" if _newest_mtime(lp) > _newest_mtime(sp) else "download"
+
+                if action == "download":
+                    _copy_dir_replace(sp, lp, os.path.join(bdir, cat, name) if os.path.isdir(lp) else None)
+                    rep.downloaded.append(rel)
+                elif action == "upload":
+                    _copy_dir_replace(lp, sp, old_share if os.path.isdir(sp) else None)
+                    rep.uploaded.append(rel)
+                elif action == "delete_local":
+                    samples.delete_sample(cat, name, backup_root)
+                    rep.deleted_local.append(rel)
+                elif action == "delete_share":
+                    os.makedirs(os.path.dirname(old_share), exist_ok=True)
+                    shutil.move(sp, old_share)
+                    rep.deleted_share.append(rel)
+                now = samples.fingerprint(lp) if os.path.isdir(lp) else None
+                if now:
+                    state["specs"][rel] = now
+                else:
+                    state["specs"].pop(rel, None)
+            except (OSError, samples.SampleError) as e:
+                rep.failed.append((rel, str(e)))
     for sub, fn in SYNC_FILES:
         sp = os.path.join(share, sub, fn)
         if not os.path.isfile(sp):
             continue
-        sh = _sha(sp)
-        lp = os.path.join(paths.data_dir(), sub, fn)
-        lh = _sha(lp) if os.path.isfile(lp) else None
         rel = "%s/%s" % (sub, fn)
-        kind = _classify(lh, sh, state["files"].get(rel))
-        if lh == sh:
-            state["files"][rel] = sh
-        if kind:
-            changes.append(Change(kind, "file", rel, sp, lp, sh))
-    return changes
-
-
-def apply_sync(changes, backup_root, state=None):
-    """use_share 인 항목을 받아온다. 받기 전 기존 것은 backup\\_sync\\날짜시간 에 보관."""
-    state = state if state is not None else load_state()
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    bdir = os.path.join(backup_root, "_sync", stamp)
-    done, failed = [], []
-    for ch in changes:
-        if not ch.use_share:
-            # 이 PC 것을 쓰기로 함: 다음에 다시 묻지 않도록 공유본 지문을 기억
-            if ch.kind == CONFLICT:
-                (state["specs"] if ch.what == "spec" else state["files"])[ch.rel] = ch.share_hash
-            continue
+        lp = os.path.join(paths.data_dir(), sub, fn)
         try:
-            if ch.what == "spec":
-                if os.path.isdir(ch.local_path):
-                    shutil.copytree(ch.local_path, os.path.join(bdir, *ch.rel.split("/")))
-                tmp = ch.local_path + "~sync"
-                if os.path.isdir(tmp):
-                    shutil.rmtree(tmp)
-                shutil.copytree(ch.share_path, tmp)
-                if os.path.isdir(ch.local_path):
-                    shutil.rmtree(ch.local_path)
-                os.rename(tmp, ch.local_path)
-                cat, name = ch.rel.split("/", 1)
-                samples.write_meta(cat, name, origin="shared",
-                                   synced=datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-                state["specs"][ch.rel] = samples.fingerprint(ch.local_path)
-            else:
-                if os.path.isfile(ch.local_path):
-                    b = os.path.join(bdir, *ch.rel.split("/"))
+            sh = _sha(sp)
+            if sh != state["files"].get(rel) and (not os.path.isfile(lp) or _sha(lp) != sh):
+                if os.path.isfile(lp):
+                    b = os.path.join(bdir, sub, fn)
                     os.makedirs(os.path.dirname(b), exist_ok=True)
-                    shutil.copy2(ch.local_path, b)
-                os.makedirs(os.path.dirname(ch.local_path), exist_ok=True)
-                shutil.copy2(ch.share_path, ch.local_path)
-                state["files"][ch.rel] = _sha(ch.local_path)
-            done.append(ch)
+                    shutil.copy2(lp, b)
+                os.makedirs(os.path.dirname(lp), exist_ok=True)
+                shutil.copy2(sp, lp)
+                rep.files.append(rel)
+            state["files"][rel] = sh
         except OSError as e:
-            failed.append((ch, str(e)))
+            rep.failed.append((rel, str(e)))
     save_state(state)
-    return done, failed, (bdir if os.path.isdir(bdir) else None)
+    return rep
 
 
-def upload_sample(share, cat, name):
-    """이 PC 의 견본을 공유 폴더에 올린다 (공유 폴더의 기존 것은 share\\specs\\_old 에 보관)."""
-    src = samples.sample_dir(cat, name)
-    dst = os.path.join(share, "specs", cat, name)
-    if os.path.isdir(dst):
-        old = os.path.join(share, "specs", "_old", cat,
-                           "%s_%s" % (name, datetime.now().strftime("%Y%m%d_%H%M%S")))
-        os.makedirs(os.path.dirname(old), exist_ok=True)
-        shutil.move(dst, old)
-    shutil.copytree(src, dst)
-    st = load_state()
-    st["specs"]["%s/%s" % (cat, name)] = samples.fingerprint(src)
-    save_state(st)
-    return dst
+def receive_from_folder(root, backup_root):
+    """USB 업데이트 폴더에서 받기만 한다 (올리거나 지우지 않음, 공유 폴더 동기화 기록도 건드리지 않음).
+    USB 의 견본 중 이 PC 와 다른 것은 받고(기존 것은 백업), 매핑/언어 파일도 다르면 받는다."""
+    rep = SyncReport()
+    bdir = os.path.join(backup_root, "_sync", datetime.now().strftime("%Y%m%d_%H%M%S") + "_usb")
+    sroot = os.path.join(root, "specs")
+    for cat in samples.CATEGORIES:
+        for name in samples.list_samples(cat, sroot):
+            rel = "%s/%s" % (cat, name)
+            lp, sp = samples.sample_dir(cat, name), samples.sample_dir(cat, name, sroot)
+            sh = samples.fingerprint(sp)
+            if sh is None or (os.path.isdir(lp) and samples.fingerprint(lp) == sh):
+                continue
+            try:
+                _copy_dir_replace(sp, lp, os.path.join(bdir, cat, name) if os.path.isdir(lp) else None)
+                rep.downloaded.append(rel)
+            except OSError as e:
+                rep.failed.append((rel, str(e)))
+    for sub, fn in SYNC_FILES:
+        sp, lp = os.path.join(root, sub, fn), os.path.join(paths.data_dir(), sub, fn)
+        try:
+            if os.path.isfile(sp) and (not os.path.isfile(lp) or _sha(lp) != _sha(sp)):
+                if os.path.isfile(lp):
+                    os.makedirs(os.path.join(bdir, sub), exist_ok=True)
+                    shutil.copy2(lp, os.path.join(bdir, sub, fn))
+                os.makedirs(os.path.dirname(lp), exist_ok=True)
+                shutil.copy2(sp, lp)
+                rep.files.append("%s/%s" % (sub, fn))
+        except OSError as e:
+            rep.failed.append(("%s/%s" % (sub, fn), str(e)))
+    return rep
 
 
 def resolve_update_root(folder):

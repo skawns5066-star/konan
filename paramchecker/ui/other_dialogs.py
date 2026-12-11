@@ -295,50 +295,6 @@ class RestoreDialog(QDialog):
 
 
 # ---------------------------------------------------------------- 공유 동기화
-class SyncDialog(QDialog):
-    def __init__(self, parent, changes):
-        super().__init__(parent)
-        self.changes = changes
-        self.setWindowTitle(t("sync_title"))
-        self.resize(900, 520)
-        lay = QVBoxLayout(self)
-        lb = QLabel(t("sync_intro"))
-        lb.setWordWrap(True)
-        lay.addWidget(lb)
-        self.table = QTableWidget(len(changes), 2)
-        self.table.setHorizontalHeaderLabels(["", ""])
-        self.table.horizontalHeader().setVisible(False)
-        self.table.verticalHeader().setVisible(False)
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self.combos = []
-        for r, ch in enumerate(changes):
-            kind = {sync.NEW: t("sync_new"), sync.UPDATE: t("sync_update"),
-                    sync.CONFLICT: t("sync_conflict")}[ch.kind]
-            it = QTableWidgetItem("%s  [%s]" % (ch.rel.replace("/", " / "), kind))
-            it.setFlags(Qt.ItemIsEnabled)
-            if ch.kind == sync.CONFLICT:
-                it.setForeground(Qt.red)
-            self.table.setItem(r, 0, it)
-            cb = QComboBox()
-            cb.addItem(t("use_share"), True)
-            cb.addItem(t("use_local"), False)
-            cb.setCurrentIndex(0 if ch.kind != sync.CONFLICT else 1)
-            self.table.setCellWidget(r, 1, cb)
-            self.combos.append(cb)
-        lay.addWidget(self.table, 1)
-        bar = QHBoxLayout()
-        bar.addStretch(1)
-        bar.addWidget(button(t("no"), slot=self.reject))
-        bar.addWidget(button(t("yes"), "primary", self.accept))
-        lay.addLayout(bar)
-
-    def accept(self):
-        for ch, cb in zip(self.changes, self.combos):
-            ch.use_share = bool(cb.currentData())
-        super().accept()
-
-
 # ---------------------------------------------------------------- 과검 발생
 class RelaxDialog(QDialog):
     def __init__(self, main):
@@ -357,7 +313,6 @@ class RelaxDialog(QDialog):
                         ("btn_rename", self.rename)):
             g.addWidget(button(t(key), slot=fn))
         left.lay.addLayout(g)
-        left.lay.addWidget(button(t("btn_upload"), slot=self.upload))
         left.lay.addWidget(button(t("preview_btn"), "primary", self.preview))
         left.setMaximumWidth(480)
         lay.addWidget(left)
@@ -390,25 +345,25 @@ class RelaxDialog(QDialog):
         n = add_sample(self, self.cfg, samples.CAT_RELAX, self.main.side())
         if n:
             self.reload(n)
+            self.main.sync_samples()
 
     def edit(self):
         from .sample_dialogs import edit_sample
-        edit_sample(self, self.cfg, samples.CAT_RELAX, self.current(), self.main.mapper, self.main.side())
+        if edit_sample(self, self.cfg, samples.CAT_RELAX, self.current(), self.main.mapper, self.main.side()):
+            self.main.sync_samples()
 
     def delete(self):
         from .sample_dialogs import delete_sample
         if delete_sample(self, self.cfg, samples.CAT_RELAX, self.current()):
             self.reload()
+            self.main.sync_samples()
 
     def rename(self):
         from .sample_dialogs import rename_sample
         n = rename_sample(self, self.cfg, samples.CAT_RELAX, self.current())
         if n:
             self.reload(n)
-
-    def upload(self):
-        from .sample_dialogs import upload_sample
-        upload_sample(self, self.cfg, samples.CAT_RELAX, self.current())
+            self.main.sync_samples()
 
     def preview(self):
         name = self.current()

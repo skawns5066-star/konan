@@ -45,7 +45,8 @@ def list_samples(cat, root=None):
     d = cat_dir(cat, root)
     if not os.path.isdir(d):
         return []
-    out = [n for n in os.listdir(d) if os.path.isdir(os.path.join(d, n)) and not n.startswith("~")]
+    out = [n for n in os.listdir(d) if os.path.isdir(os.path.join(d, n)) and not n.startswith("~")
+           and not n.endswith("~sync")]     # 동기화 중 임시 폴더는 견본이 아님
     return sorted(out, key=str.lower)
 
 

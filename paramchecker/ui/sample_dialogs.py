@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QFileDialog, QG
                                QHeaderView, QLabel, QLineEdit, QRadioButton, QTableWidget,
                                QTableWidgetItem, QVBoxLayout)
 
-from .. import config, logger, samples, spec_edit, sync
+from .. import config, logger, samples, spec_edit
 from ..compare import LIGHTS
 from ..i18n import t
 from ..xmlspec import pretty_number, to_number
@@ -189,23 +189,6 @@ def rename_sample(parent, cfg, cat, name):
     return new
 
 
-def upload_sample(parent, cfg, cat, name):
-    if not name or not require_password(parent, cfg):
-        return
-    share = config.share_root(cfg)
-    if not ask(parent, t("btn_upload"), t("upload_confirm", name=name)):
-        return
-    try:
-        sync.probe(share)
-        dst = sync.upload_sample(share, cat, name)
-    except (sync.ShareError, OSError) as e:
-        logger.log("SAMPLE_UPLOAD", "실패 [%s] %s: %s" % (cat, name, e))
-        message(parent, "error", t("btn_upload"), t("update_unreachable", why=str(e)))
-        return
-    logger.log("SAMPLE_UPLOAD", "[%s] %s -> %s" % (cat, name, dst))
-    message(parent, "ok", t("btn_upload"), t("upload_done", path=dst))
-
-
 # ---------------------------------------------------------------- 수정 화면
 class EditorDialog(QDialog):
     COLS = ("light", "name", "value", "min", "max")
@@ -217,6 +200,7 @@ class EditorDialog(QDialog):
         self.resize(1300, 820)
         self.rows = []
         self.changes = {}     # 행 번호 -> 새 값
+        self.saved = False    # 한 번이라도 저장했는지 (닫은 뒤 공유 폴더 자동 동기화용)
         lay = QVBoxLayout(self)
         f = QHBoxLayout()
         self.side = QComboBox()
@@ -277,7 +261,14 @@ class EditorDialog(QDialog):
         except Exception as e:     # noqa: BLE001
             message(self, "error", t("error_title"), str(e))
             self.rows = []
+        # 표를 채우는 동안 화면 갱신/열 너비 자동 계산을 멈춘다. 켜 둔 채로 수천 줄을 넣으면 한 줄마다
+        # 전체 열 너비를 다시 계산해서(줄 수의 제곱만큼) 저장 후 다시 읽을 때 프로그램이 멈춘 것처럼 됐다.
+        hh = self.table.horizontalHeader()
+        self.table.setUpdatesEnabled(False)
+        for c in (0, 2, 3, 4):
+            hh.setSectionResizeMode(c, QHeaderView.Interactive)
         self.table.blockSignals(True)
+        self.table.clearContents()
         self.table.setRowCount(len(self.rows))
         nodes = []
         for r, row in enumerate(self.rows):
@@ -294,6 +285,9 @@ class EditorDialog(QDialog):
             if row.node_name and row.node_name not in nodes:
                 nodes.append(row.node_name)
         self.table.blockSignals(False)
+        for c in (0, 2, 3, 4):
+            self.table.resizeColumnToContents(c)
+        self.table.setUpdatesEnabled(True)
         cur = self.node.currentText()
         self.node.blockSignals(True)
         self.node.clear()
@@ -368,9 +362,19 @@ class EditorDialog(QDialog):
                                     pretty_number(v)) for row, v in changes]
         logger.log("SAMPLE_EDIT", "[%s] %s %s 값 %d개 변경, 변경 전 백업: %s" % (
             self.cat, self.name, self.side.currentText(), len(changes), bdir), lines)
-        message(self, "ok", t("save"), t("editor_saved", n=len(changes), path=bdir))
+        # 저장 후에는 표 전체를 다시 만들지 않고, 바꾼 줄만 '현재 값'으로 고정하고 색을 지운다.
+        self.table.blockSignals(True)
+        for r, v in self.changes.items():
+            self.rows[r].value = v
+            it = self.table.item(r, 2)
+            it.setText(pretty_number(v))
+            it.setBackground(QBrush())
+            it.setToolTip("")
+        self.table.blockSignals(False)
         self.changes = {}
-        self.load()
+        self.saved = True
+        self.update_status()
+        message(self, "ok", t("save"), t("editor_saved", n=len(changes), path=bdir))
 
     def closeEvent(self, ev):
         if self.changes and not ask(self, t("editor_title", name=self.name), t("editor_unsaved")):
@@ -380,6 +384,9 @@ class EditorDialog(QDialog):
 
 
 def edit_sample(parent, cfg, cat, name, mapper, side):
+    """-> 저장한 것이 있으면 True"""
     if not name or not require_password(parent, cfg):
-        return
-    EditorDialog(parent, cfg, cat, name, mapper, side).exec()
+        return False
+    d = EditorDialog(parent, cfg, cat, name, mapper, side)
+    d.exec()
+    return d.saved

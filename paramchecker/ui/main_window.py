@@ -8,7 +8,7 @@ import subprocess
 import sys
 from datetime import datetime
 
-from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout,
                                QLabel, QLineEdit, QMainWindow, QMenu, QPushButton, QRadioButton, QScrollArea, QStackedWidget,
                                QToolButton, QVBoxLayout, QWidget)
@@ -40,25 +40,32 @@ def load_mapper():
 
 
 class ShareWorker(QObject):
-    """공유 폴더 확인은 오래 걸릴 수 있어(네트워크 시간 초과) 별도 스레드에서 한다."""
+    """공유 폴더 작업은 오래 걸릴 수 있어(네트워크 시간 초과) 별도 스레드에서 한다.
+
+    주의: 이 스레드에서는 화면(창, 메시지)을 절대 만들지 않는다. 결과는 done 신호로 보내고,
+    받는 쪽(MainWindow.on_share_done)은 MainWindow 의 메서드라 Qt 가 화면 스레드에서 실행해 준다.
+    """
     done = Signal(object)
 
-    def __init__(self, root, check_specs=True):
+    def __init__(self, root, backup_root, check_update=True, mode="share", manual=False):
         super().__init__()
-        self.root, self.check_specs = root, check_specs
+        self.root, self.backup_root = root, backup_root
+        self.check_update, self.mode, self.manual = check_update, mode, manual
 
     def run(self):
-        res = {"root": self.root, "error": None, "update": None, "changes": []}
+        res = {"root": self.root, "error": None, "update": None, "sync": None, "manual": self.manual,
+               "mode": self.mode}
         try:
             sync.probe(self.root)
-            res["update"] = sync.app_update_available(sync.app_dir_of(self.root))
-            if self.check_specs:
-                st = sync.load_state()
-                res["changes"] = sync.plan_sync(self.root, st)
-                sync.save_state(st)
+            if self.check_update:
+                res["update"] = sync.app_update_available(sync.app_dir_of(self.root))
+            if self.mode == "share":          # 공유 폴더: 견본 양방향 자동 동기화
+                res["sync"] = sync.auto_sync(self.root, self.backup_root)
+            elif self.mode == "usb":          # USB 업데이트 폴더: 받기만
+                res["sync"] = sync.receive_from_folder(self.root, self.backup_root)
         except sync.ShareError as e:
             res["error"] = str(e)
-        except Exception as e:      # noqa: BLE001 - 업데이트 확인 때문에 프로그램이 멈추면 안 된다
+        except Exception as e:      # noqa: BLE001 - 공유 폴더 때문에 프로그램이 멈추면 안 된다
             res["error"] = "%s: %s" % (type(e).__name__, e)
         self.done.emit(res)
 
@@ -113,6 +120,10 @@ class MainWindow(QMainWindow):
         self.check_time = None
         self.result_dlg = None
         self._threads = []
+        self.sync_timer = QTimer(self)               # 5분마다 견본 자동 동기화 (다른 PC 에서 바꾼 것 받기)
+        self.sync_timer.setInterval(5 * 60 * 1000)
+        self.sync_timer.timeout.connect(self.periodic_sync)
+        self.sync_timer.start()
         logger.set_context(self.pc_log_text())
         self.build_ui()
         self.apply_window(first=True)
@@ -337,7 +348,11 @@ class MainWindow(QMainWindow):
                         ("btn_delete", self.sample_delete), ("btn_rename", self.sample_rename)):
             h.addWidget(button(t(key), slot=fn))
         c3.lay.addLayout(h)
-        c3.lay.addWidget(button("⤴ " + t("btn_upload"), slot=self.sample_upload))
+        self.spec_sync_lbl = QLabel(getattr(self, "_spec_sync_text", ""))
+        self.spec_sync_lbl.setObjectName("muted")
+        self.spec_sync_lbl.setWordWrap(True)
+        self.spec_sync_lbl.setVisible(bool(self.spec_sync_lbl.text()))
+        c3.lay.addWidget(self.spec_sync_lbl)
         lv.addWidget(c3)
 
         self.check_btn = button("✔  " + t("check_btn"), "big", self.on_check)
@@ -434,9 +449,7 @@ class MainWindow(QMainWindow):
 
     def show_target(self):
         if getattr(self, "target", None):
-            txt = "✅ " + t("target_found", name=self.target[1]) + "\n" + self.target[2]
-            if self.target_others:
-                txt += "\n" + t("others_found", list=", ".join(self.target_others))
+            txt = "✅ " + t("target_found", name=self.target[1])     # 대상 폴더 이름 한 줄만
             self.target_lbl.setStyleSheet("color:#065f46;")
         else:
             txt = getattr(self, "target_err", None) or ""
@@ -475,26 +488,28 @@ class MainWindow(QMainWindow):
             txt += "\n⚠ " + t("sample_no_side", side=side)
         self.sample_info.setText(txt)
 
+    # 견본을 추가/수정/삭제/이름변경하면 바로 공유 폴더와 자동 동기화한다 (올리기 버튼 없음)
     def sample_add(self):
         n = SD.add_sample(self, self.cfg, samples.CAT_CORRECT, self.side())
         if n:
             self.reload_samples(n)
+            self.sync_samples()
 
     def sample_edit(self):
-        SD.edit_sample(self, self.cfg, samples.CAT_CORRECT, self.current_sample(), self.mapper, self.side())
+        if SD.edit_sample(self, self.cfg, samples.CAT_CORRECT, self.current_sample(), self.mapper, self.side()):
+            self.sync_samples()
         self.on_sample_changed()
 
     def sample_delete(self):
         if SD.delete_sample(self, self.cfg, samples.CAT_CORRECT, self.current_sample()):
             self.reload_samples()
+            self.sync_samples()
 
     def sample_rename(self):
         n = SD.rename_sample(self, self.cfg, samples.CAT_CORRECT, self.current_sample())
         if n:
             self.reload_samples(n)
-
-    def sample_upload(self):
-        SD.upload_sample(self, self.cfg, samples.CAT_CORRECT, self.current_sample())
+            self.sync_samples()
 
     # ---------------------------------------------------------------- 체크 / 수정
     def run_compare(self, cat, name, parent):
@@ -604,39 +619,93 @@ class MainWindow(QMainWindow):
 
     # ---------------------------------------------------------------- 업데이트 / 동기화
     def check_share(self, manual=False, root=None):
+        """시작할 때 / [업데이트 확인]: 새 버전 확인 + 견본 자동 동기화. root 를 주면 USB 업데이트 폴더."""
+        usb = root is not None
         root = root or config.share_root(self.cfg)
         if not root:
             if manual:
                 message(self, "warn", t("update_check_btn"), t("update_unreachable", why="-"))
             return
+        self.start_share_worker(root, check_update=True, mode="usb" if usb else "share", manual=manual)
+
+    def sync_samples(self):
+        """견본을 바꾼 직후 / 5분마다: 공유 폴더와 견본 자동 동기화 (업데이트 확인은 안 함)."""
+        root = config.share_root(self.cfg)
+        if root:
+            self.start_share_worker(root, check_update=False, mode="share", manual=False)
+
+    def periodic_sync(self):
+        # 창(견본 수정 등)이 떠 있는 동안에는 그 견본을 바꾸지 않도록 건너뛴다
+        if QApplication.activeModalWidget() is None:
+            self.sync_samples()
+
+    def start_share_worker(self, root, check_update, mode, manual):
+        if mode == "share" and any(w.mode == "share" for _t, w in self._threads):
+            self._sync_again = True        # 이미 동기화 중이면 끝난 뒤 한 번 더
+            return
         th = QThread(self)
-        w = ShareWorker(root)
+        w = ShareWorker(root, config.backup_root(self.cfg), check_update, mode, manual)
         w.moveToThread(th)
         th.started.connect(w.run)
-        w.done.connect(lambda res: self.on_share_result(res, manual))
+        # 반드시 '메서드'에 연결한다. 예전에는 lambda 에 연결해서 결과 처리(받아오기 창, 화면 다시 만들기)가
+        # 작업 스레드에서 실행됐고, 화면을 화면 스레드가 아닌 곳에서 건드려 프로그램이 바로 꺼졌다.
+        w.done.connect(self.on_share_done)
         w.done.connect(th.quit)
-        th.finished.connect(lambda: self._threads.remove((th, w)) if (th, w) in self._threads else None)
+        th.finished.connect(self.cleanup_threads)
         self._threads.append((th, w))
         th.start()
 
-    def on_share_result(self, res, manual):
+    def cleanup_threads(self):
+        self._threads = [(th, w) for th, w in self._threads if th.isRunning()]
+
+    @Slot(object)
+    def on_share_done(self, res):
+        """작업 스레드의 결과를 화면 스레드에서 처리한다."""
+        manual = res["manual"]
         if res["error"]:
-            logger.log("UPDATE_CHECK", "공유 폴더 접속 실패: %s | %s" % (res["root"], res["error"]))
+            logger.log("UPDATE_CHECK" if manual else "SYNC", "공유 폴더 접속 실패: %s | %s" % (res["root"], res["error"]))
             if manual:
                 message(self, "warn", t("update_check_btn"), t("update_unreachable", why=res["error"]))
+            self.set_spec_sync_text(t("spec_sync_offline"), ORANGE)
             return
+        rep = res["sync"]
+        if rep is not None:
+            self.after_spec_sync(rep, res["mode"])
+        if res["mode"] == "share" and getattr(self, "_sync_again", False):
+            self._sync_again = False
+            QTimer.singleShot(500, self.sync_samples)
         if res["update"]:
             new, notes = res["update"]
             logger.log("UPDATE_CHECK", "새 버전 발견 %s (현재 %s) | %s" % (new, __version__, res["root"]))
             if ask(self, t("update_check_btn"), t("update_new", v=new), notes or ""):
-                if self.apply_app_update(res["root"], new):
-                    return
+                self.apply_app_update(res["root"], new)
         elif manual:
             message(self, "info", t("update_check_btn"), t("update_latest", v=__version__))
-        if res["changes"]:
-            self.apply_share_changes(res["changes"])
-        elif manual and res["update"] is None:
-            pass
+
+    def set_spec_sync_text(self, txt, color=GRAY):
+        self._spec_sync_text = txt
+        if getattr(self, "spec_sync_lbl", None) is not None:
+            self.spec_sync_lbl.setText(txt)
+            self.spec_sync_lbl.setVisible(bool(txt))
+            self.spec_sync_lbl.setStyleSheet("color:%s;" % color)
+
+    def after_spec_sync(self, rep, mode):
+        """자동 동기화 결과: 로그를 남기고, 이 PC 견본이 바뀌었으면 목록/이름 매핑을 다시 읽는다 (묻는 창 없음)."""
+        if rep:
+            logger.log("SYNC" if mode == "share" else "UPDATE_FILE",
+                       "견본 자동 동기화: 받음 %d, 올림 %d, 삭제 %d, 파일 %d, 실패 %d" % (
+                           len(rep.downloaded), len(rep.uploaded), len(rep.deleted_local) + len(rep.deleted_share),
+                           len(rep.files), len(rep.failed)), rep.lines())
+        if rep.files:
+            i18n.reload()
+            self.mapper = load_mapper()
+        if rep.changed_local and getattr(self, "sample", None) is not None:
+            self.reload_samples(self.current_sample())
+        now = datetime.now().strftime("%H:%M")
+        if rep.failed:
+            self.set_spec_sync_text(t("spec_sync_failed", time=now, n=len(rep.failed)), RED)
+        else:
+            self.set_spec_sync_text(t("spec_sync_ok", time=now), GRAY)
 
     def apply_app_update(self, root, new):
         if not getattr(sys, "frozen", False):
@@ -652,26 +721,6 @@ class MainWindow(QMainWindow):
         logger.log("UPDATE", "업데이트 시작 %s -> %s (Updater.exe 실행, 프로그램 종료)" % (__version__, new))
         QApplication.instance().quit()
         return True
-
-    def apply_share_changes(self, changes):
-        d = OD.SyncDialog(self, changes)
-        if not d.exec():
-            logger.log("SYNC", "사용자가 받지 않음 (%d개)" % len(changes))
-            return
-        done, failed, bdir = sync.apply_sync(changes, config.backup_root(self.cfg))
-        logger.log("SYNC", "받음 %d개, 실패 %d개, 백업: %s" % (len(done), len(failed), bdir or "-"),
-                   ["받음: %s (%s)" % (c.rel, c.kind) for c in done] +
-                   ["유지(이 PC): %s" % c.rel for c in changes if not c.use_share] +
-                   ["실패: %s %s" % (c.rel, e) for c, e in failed])
-        if any(c.what == "file" for c in done):
-            i18n.reload()
-            self.mapper = load_mapper()
-        if failed:
-            message(self, "error", t("sync_title"), t("sync_failed"), "\n".join("%s: %s" % (c.rel, e)
-                                                                              for c, e in failed))
-        elif done:
-            message(self, "ok", t("sync_title"), t("sync_done", n=len(done)))
-        self.build_ui()
 
     def update_from_folder(self):
         p = QFileDialog.getExistingDirectory(self, t("update_file_btn"))
