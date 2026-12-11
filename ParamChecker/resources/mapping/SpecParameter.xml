@@ -1,0 +1,164 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<pixel Version="1.0">
+	<stringpack LangCode="0" LangName="English">
+		<string ParamKey="100" Text="Common"/>
+		<string ParamKey="101" Text="Mask Inspection(Bright)"/>
+		<string ParamKey="102" Text="Mask Inspection(Dark)"/>
+		<string ParamKey="103" Text="Chain Align"/>
+		<string ParamKey="104" Text="Chain Inspection"/>
+		<string ParamKey="105" Text="Max Width Size"/>
+		<string ParamKey="106" Text="Max Pad Size"/>
+		<string ParamKey="107" Text="Circularity"/>
+		<string ParamKey="108" Text="Line Inspection"/>
+		<string ParamKey="500" Text="Adjust Mask"/>
+		<string ParamKey="501" Text="Adjust Margin Mask"/>
+		<string ParamKey="502" Text="Remove Metal Edge"/>
+		<string ParamKey="503" Text="Remove SR Edge"/>
+		<string ParamKey="504" Text="Remove Hole Edge"/>
+		<string ParamKey="505" Text="Remove VIA Edge"/>
+		<string ParamKey="506" Text="Cell Block Size"/>
+		<string ParamKey="507" Text="Remove Open Edge"/>
+		<string ParamKey="508" Text="Edge Thickness"/>
+		<string ParamKey="600" Text="Adjust Inner Chain(Align)"/>
+		<string ParamKey="601" Text="Adjust Outer Chain(Align)"/>
+		<string ParamKey="602" Text="Inner Chain Weight(Align)"/>
+		<string ParamKey="603" Text="Outer Chain Weight(Align)"/>
+		<string ParamKey="604" Text="Chain Search Range(Align)"/>
+		<string ParamKey="605" Text="Chain Step(Align)"/>
+		<string ParamKey="606" Text="Chain Search TH(Align)"/>
+		<string ParamKey="607" Text="Adjust Inner Chain(Insp)"/>
+		<string ParamKey="608" Text="Adjust Outer Chain(Insp)"/>
+		<string ParamKey="609" Text="Chain Skip(Align)"/>
+		<string ParamKey="610" Text="Chain Align Algo(1/2)"/>
+		<string ParamKey="701" Text="Min Skeleton Length"/>
+		<string ParamKey="702" Text="Min Skeleton Width"/>
+		<string ParamKey="703" Text="Min Skeleton Area"/>
+		<string ParamKey="900" Text="Channel Align"/>
+		<string ParamKey="1000" Text="Bright Defect(TH)"/>
+		<string ParamKey="1001" Text="Bright Defect Margine(TH)"/>
+		<string ParamKey="1002" Text="Bright Defect Size(Pixel)"/>
+		<string ParamKey="1003" Text="Bright Defect Offest1(%)"/>
+		<string ParamKey="1004" Text="Bright Defect Offset1 Size(Pixel)"/>
+		<string ParamKey="1005" Text="Bright Defect Offest2(TH)"/>
+		<string ParamKey="1006" Text="Bright Defect Offset2 Size(Pixel)"/>
+		<string ParamKey="1007" Text="Bright Defect Pad Offest(TH)"/>
+		<string ParamKey="1008" Text="Bright Defect Pad Offset Size(Pixel)"/>
+		<string ParamKey="1009" Text="Dark Defect(TH)"/>
+		<string ParamKey="1010" Text="Dark Defect Margine(TH)"/>
+		<string ParamKey="1011" Text="Dark Defect Size(Pixel)"/>
+		<string ParamKey="1012" Text="Dark Defect Offset1(%)"/>
+		<string ParamKey="1013" Text="Dark Defect Offset1 Size(Pixel)"/>
+		<string ParamKey="1014" Text="Dark Defect Offset2(TH)"/>
+		<string ParamKey="1015" Text="Dark Defect Offset2 Size(Pixel)"/>
+		<string ParamKey="1016" Text="Dark Defect Pad Offset(TH)"/>
+		<string ParamKey="1017" Text="Dark Defect Pad Offset Size(Pixel)"/>
+		<string ParamKey="1018" Text="Bright Defect Size(%)"/>
+		<string ParamKey="1019" Text="Dark Defect Size(%)"/>
+		<string ParamKey="1020" Text="Block Bright Defect Offset(TH)"/>
+		<string ParamKey="1021" Text="Block Bright Size(Pixel)"/>
+		<string ParamKey="1022" Text="Block Dark Offset(TH)"/>
+		<string ParamKey="1023" Text="Block Dark Size(Pixel)"/>
+		<string ParamKey="1024" Text="Min Defect Size(Pixel)"/>
+		<string ParamKey="1030" Text="Nick Defect GV"/>
+		<string ParamKey="1031" Text="Nick Defect Size (Pixel)"/>
+		<string ParamKey="1032" Text="Protrusion Defect GV"/>
+		<string ParamKey="1033" Text="Protrusion Defect Size(Pixel)"/>
+		<string ParamKey="1034" Text="In-Range Defect Min(TH)"/>
+		<string ParamKey="1035" Text="In-Range Defect Max(TH)"/>
+		<string ParamKey="1036" Text="In-Range Defect Size(Pixel)"/>
+		<string ParamKey="1070" Text="Skeleton Threshold (short)"/>
+		<string ParamKey="1071" Text="Skeleton Width(%) (short)"/>
+		<string ParamKey="1072" Text="Skeleton Defect Length (short)"/>
+		<string ParamKey="1073" Text="Skeleton Threshold (Open)"/>
+		<string ParamKey="1074" Text="Skeleton Width(%) (Open)"/>
+		<string ParamKey="1075" Text="Skeleton Defect Length (Open)"/>
+		<string ParamKey="1090" Text="Cross Point TH GV"/>
+		<string ParamKey="1091" Text="SR Shift Edge GV"/>
+		<string ParamKey="1092" Text="SR Shift Size (um)"/>
+		<string ParamKey="1100" Text="Cell ID"/>
+		<string ParamKey="1101" Text="Barcode Area Left"/>
+		<string ParamKey="1102" Text="Barcode Area Top"/>
+		<string ParamKey="1103" Text="Barcode Area Right"/>
+		<string ParamKey="1104" Text="Barcode Area Bottom"/>
+	</stringpack>
+	<stringpack LangCode="1" LangName="Korea">
+		<string ParamKey="100" Text="공통"/>
+		<string ParamKey="101" Text="마스크 검사(밝은불량)"/>
+		<string ParamKey="102" Text="마스크 검사(어두운불량)"/>
+		<string ParamKey="103" Text="체인 정렬"/>
+		<string ParamKey="104" Text="체인 검사"/>
+		<string ParamKey="105" Text="최대 선폭 크기"/>
+		<string ParamKey="106" Text="최대 패드 크기"/>
+		<string ParamKey="107" Text="원형도"/>
+		<string ParamKey="108" Text="라인 검사"/>
+		<string ParamKey="500" Text="마스크 영역 조정"/>
+		<string ParamKey="501" Text="마진 영역 조정"/>
+		<string ParamKey="502" Text="메탈 경계 제거"/>
+		<string ParamKey="503" Text="SR 경계 제거"/>
+		<string ParamKey="504" Text="Hole 경계 제거"/>
+		<string ParamKey="505" Text="VIA 경계 제거"/>
+		<string ParamKey="506" Text="Cell 블럭 개수"/>
+		<string ParamKey="507" Text="Open 경계 제거"/>
+		<string ParamKey="508" Text="Edge 두께"/>
+		<string ParamKey="600" Text="내부 체인 영역 조정 (Align)"/>
+		<string ParamKey="601" Text="외부 체인 영역 조정 (Align)"/>
+		<string ParamKey="602" Text="내부 체인 가중치 (Align)"/>
+		<string ParamKey="603" Text="외부 체인 가중치 (Align)"/>
+		<string ParamKey="604" Text="체인 검색 범위 (Align)"/>
+		<string ParamKey="605" Text="체인 스텝 (Align)"/>
+		<string ParamKey="606" Text="체인 검색 GV (Align)"/>
+		<string ParamKey="607" Text="내부 체인 영역 조정 (Insp)"/>
+		<string ParamKey="608" Text="외부 체인 영역 조정 (Insp)"/>
+		<string ParamKey="609" Text="체인 스킵(Align)"/>
+		<string ParamKey="610" Text="체인 정렬 방법(1/2)"/>
+		<string ParamKey="701" Text="최소 라인 길이"/>
+		<string ParamKey="900" Text="채널 정렬"/>
+		<string ParamKey="1000" Text="밝은불량(절대값)"/>
+		<string ParamKey="1001" Text="마진 밝은불량(절대값)"/>
+		<string ParamKey="1002" Text="밝은불량 크기(TH)"/>
+		<string ParamKey="1003" Text="밝은불량 Offest1(TH)"/>
+		<string ParamKey="1004" Text="밝은불량 Offset1 크기(Pixel)"/>
+		<string ParamKey="1005" Text="밝은불량 Offest2(TH)"/>
+		<string ParamKey="1006" Text="밝은불량 Offset2 크기(Pixel)"/>
+		<string ParamKey="1007" Text="밝은불량 Pad Offest(TH)"/>
+		<string ParamKey="1008" Text="밝은불량 Pad Offset 크기(Pixel)"/>
+		<string ParamKey="1009" Text="어두운불량(절대값)"/>
+		<string ParamKey="1010" Text="마진 어두운불량 (절대값)"/>
+		<string ParamKey="1011" Text="어두운불량 크기(Pixel)"/>
+		<string ParamKey="1012" Text="어둔운불량 Offset1(TH)"/>
+		<string ParamKey="1013" Text="어두운불량 Offset1 크기(Pixel)"/>
+		<string ParamKey="1014" Text="어둔운불량 Offset2(TH)"/>
+		<string ParamKey="1015" Text="어두운불량 Offset2 크기(Pixel)"/>
+		<string ParamKey="1016" Text="어둔운불량 Pad Offset(TH)"/>
+		<string ParamKey="1017" Text="어두운불량 Pad Offset 크기(Pixel)"/>
+		<string ParamKey="1018" Text="밝은불량 크기(%)"/>
+		<string ParamKey="1019" Text="어두운불량 크기(%)"/>
+		<string ParamKey="1020" Text="블럭 밝은불량 Offset(TH)"/>
+		<string ParamKey="1021" Text="블럭 밝은불량 크기(Pixel)"/>
+		<string ParamKey="1022" Text="블럭 어두운불량 Offset(TH)"/>
+		<string ParamKey="1023" Text="블럭 어두운불량 크기(Pixel)"/>
+		<string ParamKey="1024" Text="최소 불량 크기(Pixel)"/>
+		<string ParamKey="1030" Text="결손 불량 GV"/>
+		<string ParamKey="1031" Text="결손 불량 크기(Pixel)"/>
+		<string ParamKey="1032" Text="돌기 불량 GV"/>
+		<string ParamKey="1033" Text="돌기 불량 크기 (Pixel)"/>
+		<string ParamKey="1034" Text="In-Range 불량 최소값(TH)"/>
+		<string ParamKey="1035" Text="In-Range 불량 최대값(TH)"/>
+		<string ParamKey="1036" Text="In-Range 불량 크기(Pixel)"/>
+		<string ParamKey="1070" Text="Skeleton Threshold (short)"/>
+		<string ParamKey="1071" Text="Skeleton Width(%) (short)"/>
+		<string ParamKey="1072" Text="Skeleton Defect Length (short)"/>
+		<string ParamKey="1073" Text="Skeleton Threshold (Open)"/>
+		<string ParamKey="1074" Text="Skeleton Width(%) (Open)"/>
+		<string ParamKey="1075" Text="Skeleton Defect Length (Open)"/>
+		<string ParamKey="1090" Text="Cross Point 이진화 GV"/>
+		<string ParamKey="1091" Text="SR Shift 에지 GV"/>
+		<string ParamKey="1092" Text="SR Shift 크기(um)"/>
+		<string ParamKey="1100" Text="셀 아이디"/>
+		<string ParamKey="1101" Text="바코드 영역 좌측"/>
+		<string ParamKey="1102" Text="바코드 영역 상단"/>
+		<string ParamKey="1103" Text="바코드 영역 우측"/>
+		<string ParamKey="1104" Text="바코드 영역 하단"/>
+	</stringpack>
+	
+</pixel>

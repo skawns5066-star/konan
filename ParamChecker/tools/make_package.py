@@ -52,8 +52,11 @@ def main():
     if os.path.isdir(share_specs):
         shutil.copytree(share_specs, os.path.join(pkg, "specs"))
     else:
-        for cat in ("정확한파라미터", "과검완화"):
+        # 기본 견본(resources\\defaults\\TOP.zip, BOTTOM.zip)을 공유용 '기본 견본' 으로 넣는다
+        from paramchecker import samples
+        for cat in (samples.CAT_CORRECT, samples.CAT_RELAX):
             os.makedirs(os.path.join(pkg, "specs", cat))
+        samples.import_default_zips(root=os.path.join(pkg, "specs"))
     print("버전 %s" % __version__)
     print("설치본      : %s" % inst)
     print("업데이트 폴더: %s" % pkg)

@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<pixel Version="1.0">
+	<gpnode>
+		<node ID="1" Name="Unit" Color="90,110,250"/>
+		<node ID="2" Name="Dummy" Color="90,110,250"/>
+	</gpnode>	
+	<pnode>
+		<node ID="1" Name="Align / ROI" Color="188,143,143"/>
+		<node ID="2" Name="AU" Color="255,201,14"/>
+		<node ID="3" Name="OSP" Color="255,201,14"/>
+		<node ID="4" Name="Drill" Color="255,201,14"/>
+		<node ID="5" Name="NonMetal" Color="0,160,0"/>
+		<node ID="6" Name="ETC" Color="102,51,255"/>
+	</pnode>
+	<cnode>
+		<node ID="10" Name="Metal" Color="255,201,14"/>
+		<node ID="11" Name="SR" Color="0,160,0"/>
+		<node ID="12" Name="DMG" Color="192,192,192"/>
+		<node ID="20" Name="C-Pad" Color="255,201,14"/>
+		<node ID="21" Name="B-Pad" Color="255,201,14"/>
+		<node ID="22" Name="L-Pad" Color="255,201,14"/>
+		<node ID="40" Name="Hole" Color="255,201,14"/>
+		<node ID="41" Name="Vent" Color="255,201,14"/>
+		<node ID="50" Name="SR All" Color="0,160,0"/>
+		<node ID="51" Name="Pattern1" Color="0,160,0"/>
+		<node ID="52" Name="Pattern2" Color="0,160,0"/>
+		<node ID="53" Name="Pattern3" Color="0,160,0"/>
+		<node ID="54" Name="PatternThick" Color="0,160,0"/>
+		<node ID="55" Name="Space1" Color="0,160,0"/>
+		<node ID="56" Name="Space2" Color="0,160,0"/>
+		<node ID="57" Name="Space3" Color="0,160,0"/>
+		<node ID="58" Name="Space4" Color="0,160,0"/>
+		<node ID="59" Name="Space5" Color="0,160,0"/>
+		<node ID="60" Name="Space6" Color="0,160,0"/>
+		<node ID="61" Name="SpaceThick" Color="0,160,0"/>
+		<node ID="62" Name="Open1" Color="0,160,0"/>
+		<node ID="63" Name="Open2" Color="0,160,0"/>
+		<node ID="64" Name="Open3" Color="0,160,0"/>
+		<node ID="65" Name="EtchBack" Color="0,160,0"/>
+		<node ID="66" Name="F2F1" Color="0,160,0"/>
+		<node ID="67" Name="F2F2" Color="0,160,0"/>
+		<node ID="68" Name="VIA" Color="0,160,0"/>
+		<node ID="69" Name="Under Cut" Color="0,160,0"/>
+		<node ID="70" Name="DAM" Color="0,160,0"/>
+		<node ID="80" Name="Laser Marking" Color="0,160,0"/>
+		<node ID="90" Name="SR Shift" Color="102,51,255"/>	
+		<node ID="91" Name="Barcode" Color="102,51,255"/>	
+		<node ID="92" Name="OCR" Color="102,51,255"/>	
+		<node ID="93" Name="User Mask" Color="102,51,255"/>
+	</cnode>
+</pixel>

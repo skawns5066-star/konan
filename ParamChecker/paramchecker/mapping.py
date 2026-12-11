@@ -100,9 +100,14 @@ class NameMapper:
             return
         parents = {c: p for p in root.iter() for c in p}
 
-        def walk(el, scope):
-            lv = _level_of(el)
+        def walk(el, scope, inherited=None):
+            # <gpnode><node ID="1" Name="Unit"/></gpnode> 처럼 단계 묶음 아래 node 들이 있는 형식도 읽는다
+            lv = _level_of(el) or inherited
             new_scope = scope
+            child_inherit = None
+            if lv and _first(el, NODE_ID_ATTRS) is None:
+                child_inherit = lv          # ID 없는 묶음 요소: 자식들이 이 단계의 노드
+                lv = None
             if lv:
                 nid = _first(el, NODE_ID_ATTRS)
                 lang = _lang_of(el, parents)
@@ -113,7 +118,7 @@ class NameMapper:
                         self.node_global[lv].setdefault(nid, name)
                         self.node_scoped.setdefault(new_scope, name)
             for c in list(el):
-                walk(c, new_scope)
+                walk(c, new_scope, child_inherit)
         walk(root, ())
 
     def load_params(self, path):
@@ -141,10 +146,12 @@ class NameMapper:
     # ---------- 변환
     def node_name(self, path):
         """path: (("GPNODE","1"),("PNODE","1"),("CNODE","12")) 의 마지막 노드 이름."""
-        lv, nid = path[-1]
-        norm = tuple((t.upper(), i) for t, i in path)
-        n = self.node_scoped.get(norm) or self.node_global.get(lv.upper(), {}).get(nid)
-        return n or "ID_%s" % nid
+        lv, nid = path[-1][0], path[-1][1]
+        norm = tuple((x[0].upper(), x[1]) for x in path)
+        n = self.node_scoped.get(norm) or self.node_global.get(lv.upper(), {}).get(nid) or "ID_%s" % nid
+        if len(path[-1]) > 2:          # 같은 ID 노드가 또 있을 때: 'SR All(2)'
+            n = "%s(%s)" % (n, path[-1][2])
+        return n
 
     def path_name(self, path):
         return "_".join(self.node_name(path[:i + 1]) for i in range(len(path)))

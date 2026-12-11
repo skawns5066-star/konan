@@ -219,20 +219,32 @@ def backup_sample(cat, name, backup_root, reason="edit", root=None):
     return d
 
 
+DEFAULT_SAMPLE = "기본 견본"
+
+
+def default_zips():
+    ddir = os.path.join(paths.resource_dir(), "defaults")
+    if not os.path.isdir(ddir):
+        return []
+    return [os.path.join(ddir, fn) for fn in sorted(os.listdir(ddir)) if fn.lower().endswith(".zip")]
+
+
+def import_default_zips(root=None):
+    """묶여 있는 기본 견본 zip 들(TOP.zip, BOTTOM.zip ...)을 하나의 '기본 견본' 으로 등록."""
+    sides = []
+    for z in default_zips():
+        try:
+            sides += import_zip(CAT_CORRECT, DEFAULT_SAMPLE, z, replace=bool(sides), root=root)
+        except SampleError:
+            continue
+    if sides:
+        write_meta(CAT_CORRECT, DEFAULT_SAMPLE, root, origin="default",
+                   source=", ".join(os.path.basename(z) for z in default_zips()))
+    return sorted(set(sides))
+
+
 def ensure_default_sample(root=None):
     """견본이 하나도 없으면 묶여 있는 기본 견본(resources\\defaults\\*.zip)을 등록한다."""
     if list_samples(CAT_CORRECT, root):
         return None
-    ddir = os.path.join(paths.resource_dir(), "defaults")
-    if not os.path.isdir(ddir):
-        return None
-    for fn in sorted(os.listdir(ddir)):
-        if fn.lower().endswith(".zip"):
-            name = "기본 견본"
-            try:
-                import_zip(CAT_CORRECT, name, os.path.join(ddir, fn), root=root)
-                write_meta(CAT_CORRECT, name, root, origin="default")
-                return name
-            except SampleError:
-                continue
-    return None
+    return DEFAULT_SAMPLE if import_default_zips(root) else None

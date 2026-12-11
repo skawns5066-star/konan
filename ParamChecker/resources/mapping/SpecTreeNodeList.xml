@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<pixel Version="1.0">
+	<system>
+		<gpnode ID="1">
+			<pnode ID="1">
+				<cnode ID="10"/>
+				<cnode ID="11"/>
+				<cnode ID="12"/>
+			</pnode>
+			<pnode ID="2">
+				<cnode ID="20"/>
+				<cnode ID="21"/>
+				<cnode ID="22"/>
+			</pnode>
+			<pnode ID="3">
+				<cnode ID="20"/>
+				<cnode ID="21"/>
+				<cnode ID="22"/>
+			</pnode>
+			<pnode ID="4">
+				<cnode ID="40"/>
+				<cnode ID="41"/>
+			</pnode>
+			<pnode ID="5">
+				<cnode ID="50"/>
+				<cnode ID="51"/>
+				<cnode ID="54"/>
+				<cnode ID="55"/>
+				<cnode ID="61"/>
+				<cnode ID="62"/>
+				<cnode ID="65"/>
+				<cnode ID="80"/>
+			</pnode>
+			<pnode ID="6">
+				<cnode ID="93"/>
+			</pnode>
+		</gpnode>
+		<gpnode ID="2">
+			<pnode ID="2">
+				<cnode ID="20"/>
+				<cnode ID="22"/>
+			</pnode>
+			<pnode ID="4">
+				<cnode ID="40"/>
+				<cnode ID="41"/>
+			</pnode>
+			<pnode ID="5">
+				<cnode ID="50"/>
+				<cnode ID="51"/>
+				<cnode ID="55"/>
+				<cnode ID="62"/>
+				<cnode ID="63"/>
+			</pnode>
+			<pnode ID="6">
+				<cnode ID="90"/>
+				<cnode ID="91"/>
+				<cnode ID="93"/>
+			</pnode>
+		</gpnode>
+	</system>
+</pixel>

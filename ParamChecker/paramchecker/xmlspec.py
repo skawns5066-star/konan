@@ -225,9 +225,14 @@ class SpecDoc:
             self.order.append(k)
 
         def walk(el, path):
+            seen = {}
             for c in el.children:
                 if c.tag.upper() in NODE_TAGS:
-                    p = path + ((c.tag.upper(), c.get("ID", "?")),)
+                    # 실제 파일에는 같은 부모 아래 같은 ID 노드가 여러 번 나오기도 한다 (예: CNODE ID="50" 두 개).
+                    # 두 번째부터는 순번을 붙여 (태그, ID, 2) 로 구분한다.
+                    nid = c.get("ID", "?")
+                    occ = seen[(c.tag.upper(), nid)] = seen.get((c.tag.upper(), nid), 0) + 1
+                    p = path + (((c.tag.upper(), nid),) if occ == 1 else ((c.tag.upper(), nid, occ),))
                     add(SpecEntry(("N",) + p, "node", c, p, tag=c.tag))
                     walk(c, p)
                 elif "ParamKey" in c.attrs:
