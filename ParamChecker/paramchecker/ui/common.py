@@ -39,6 +39,16 @@ def stylesheet(pt):
     QHeaderView::section { background: #f3f4f6; padding: 6px; border: none; font-weight: bold; }
     QRadioButton, QCheckBox { spacing: 8px; }
     QScrollBar:vertical { width: 22px; }
+    QFrame#header { background: white; border-bottom: 1px solid #dde2ea; }
+    QPushButton#tab { background: #eef1f5; border: 1px solid #cfd5df; border-radius: 12px;
+                      padding: 10px 34px; font-size: %(big)dpt; font-weight: bold; color: #4b5563; }
+    QPushButton#tab:hover { background: #e2e8f0; }
+    QPushButton#tab:checked { background: %(blue)s; color: white; border: none; }
+    QFrame#commonBar { background: #f8fafc; border-bottom: 1px solid #e5e7eb; }
+    QTabWidget::pane { border: none; }
+    QTabBar::tab { padding: 8px 26px; font-weight: bold; background: #eef1f5; border-top-left-radius: 10px;
+                   border-top-right-radius: 10px; margin-right: 4px; }
+    QTabBar::tab:selected { background: %(blue)s; color: white; }
     """ % {"pt": pt, "big": big, "huge": pt + 8, "blue": BLUE, "orange": ORANGE, "red": RED}
 
 
@@ -148,11 +158,11 @@ def ask_text(parent, title, text, initial="", secret=False):
 
 
 def require_password(parent, cfg):
-    from .. import config
+    from .. import shared
     pw = ask_text(parent, t("pw_title"), t("pw_prompt"), secret=True)
     if pw is None:
         return False
-    if not config.verify_password(cfg, pw):
+    if not shared.verify_password(cfg, pw):
         message(parent, "error", t("pw_title"), t("pw_wrong"))
         return False
     return True

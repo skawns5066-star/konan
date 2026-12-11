@@ -1,21 +1,29 @@
-"""메인 화면: ① 모델명 → ② TOP/BOTTOM → ③ 견본 선택 → [체크] → 결과 / [정확한 파라미터로 수정], ④ 과검 발생."""
+"""메인 화면: 위 탭 [GV 설정 | 파라미터 체크] + 공통 막대(언어/글자 크기/비밀번호/설정/도구).
+
+파라미터 체크: ① 모델명 → ② TOP/BOTTOM → ③ 견본 선택 → [체크] → 결과 팝업(선택 후 [정확한 파라미터로 수정]), ④ 과검 발생.
+"""
 import os
 import shutil
 import subprocess
 import sys
+from datetime import datetime
 
 from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QFileDialog, QHBoxLayout, QLabel,
-                               QLineEdit, QMainWindow, QRadioButton, QScrollArea, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout,
+                               QLabel, QLineEdit, QMainWindow, QMenu, QPushButton, QRadioButton, QScrollArea, QStackedWidget,
+                               QToolButton, QVBoxLayout, QWidget)
 
 from .. import compare as C
 from .. import config, fixer, i18n, logger, paths, samples, sync, targets
 from ..i18n import LANGS, t
 from ..mapping import NameMapper
+from ..shared import Shared
+from ..shared import set_current as set_current_shared
 from ..version import __version__
 from . import other_dialogs as OD
 from . import sample_dialogs as SD
-from .common import GREEN, ORANGE, RED, Card, app_font, ask, button, message, stylesheet
+from .common import GRAY, GREEN, ORANGE, RED, Card, app_font, ask, button, message, stylesheet
+from .gv_page import GvPage
 from .results import ResultPanel
 
 
@@ -55,21 +63,103 @@ class ShareWorker(QObject):
         self.done.emit(res)
 
 
+class ResultDialog(QDialog):
+    """체크 결과 팝업: 위에 OK/차이 표시, 아래 항목 목록(체크박스) + [정확한 파라미터로 수정]."""
+
+    def __init__(self, main):
+        super().__init__(main)
+        self.main = main
+        self.resize(int(main.width() * 0.9), int(main.height() * 0.85))
+        lay = QVBoxLayout(self)
+        self.banner = QLabel("")
+        self.banner.setAlignment(Qt.AlignCenter)
+        self.banner.setWordWrap(True)
+        self.banner.setMinimumHeight(80)
+        lay.addWidget(self.banner)
+        self.panel = ResultPanel("fix_btn", int(main.cfg.get("result_font_size", 15)))
+        self.panel.fix_requested.connect(lambda: main.on_fix(self))
+        self.panel.font_changed.connect(main.save_result_font)
+        lay.addWidget(self.panel, 1)
+        bar = QHBoxLayout()
+        bar.addStretch(1)
+        bar.addWidget(button(t("close"), slot=self.accept))
+        lay.addLayout(bar)
+
+    def set_result(self, res):
+        m = self.main
+        self.setWindowTitle(t("result_dialog_title", model="%s %s" % (m.target[1] if m.target else "", res.side)))
+        pt = int(m.cfg.get("font_size", 14))
+        if res.ok:
+            color, text, size = GREEN, "✔  " + t("result_ok"), pt + 14
+        else:
+            color, text, size = ORANGE, t("result_diff", n=len(res.items)), pt + 8
+        self.banner.setStyleSheet("background:%s; color:white; border-radius:14px; font-weight:bold;"
+                                  "font-size:%dpt; padding:16px;" % (color, size))
+        self.banner.setText(text)
+        self.panel.set_items(res.items)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, cfg):
         super().__init__()
         self.cfg = cfg
+        self.shared = Shared(cfg)
+        set_current_shared(self.shared)
         self.mapper = load_mapper()
         self.ips = targets.local_ipv4s()
         self.station = targets.detect_station(cfg.get("ip_map", []), self.ips)
         self.target = None          # (번호, 폴더이름, 전체경로)
         self.check = None
+        self.check_time = None
+        self.result_dlg = None
         self._threads = []
         logger.set_context(self.pc_log_text())
-        self.resize(1500, 950)
         self.build_ui()
+        self.apply_window(first=True)
         if self.cfg.get("last_model"):
             self.find_target(quiet=True)
+
+    # ---------------------------------------------------------------- 창 크기 (13대 공통)
+    def apply_window(self, first=False):
+        w = self.shared.window()
+        scr = (self.screen() or QApplication.primaryScreen()).availableGeometry()
+        self.setMinimumSize(0, 0)
+        self.setMaximumSize(16777215, 16777215)
+        if w["w"] > 0 and w["h"] > 0:
+            size = (min(w["w"], scr.width()), min(w["h"], scr.height()))
+        elif first:
+            size = (int(scr.width() * 0.6), int(scr.height() * 0.7))
+        else:
+            size = None
+        if size:
+            if w["locked"] and w["w"] > 0:
+                self.setFixedSize(*size)
+            else:
+                self.resize(*size)
+            if first:
+                self.move(scr.x() + (scr.width() - size[0]) // 2, scr.y() + max(0, (scr.height() - size[1]) // 2 - 20))
+        self._applied_window = w
+
+    def update_sync_label(self):
+        if not hasattr(self, "sync_lbl"):
+            return
+        st = self.shared.state
+        if st == "ok":
+            txt, color = t("sync_status_ok", time=self.shared.synced_at.strftime("%H:%M")), "#065f46"
+        elif st == "offline":
+            txt, color = t("sync_status_offline"), ORANGE
+        elif st == "busy":
+            txt, color = t("sync_status_busy"), ORANGE
+        else:
+            txt, color = "", GRAY
+        self.sync_lbl.setText(txt)
+        self.sync_lbl.setStyleSheet("color:%s;" % color)
+        if self.shared.window() != getattr(self, "_applied_window", None):
+            self.apply_window()          # 다른 PC 에서 창 크기를 바꿨으면 바로 적용
+
+    def sync_shared(self):
+        self.shared.sync()
+        self.update_sync_label()
 
     # ---------------------------------------------------------------- 정보
     def station_text(self):
@@ -101,33 +191,101 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("%s  v%s" % (t("app_title"), __version__))
         central = QWidget()
         outer = QVBoxLayout(central)
-        outer.setContentsMargins(14, 10, 14, 8)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
 
-        # 위쪽 막대: 제목, 언어, 글자 크기
-        top = QHBoxLayout()
+        # 맨 위: 제목 + [GV 설정 | 파라미터 체크]
+        head = QFrame()
+        head.setObjectName("header")
+        hh = QHBoxLayout(head)
+        hh.setContentsMargins(16, 10, 16, 10)
         title = QLabel(t("app_title"))
-        title.setStyleSheet("font-size:%dpt; font-weight:bold;" % (pt + 8))
-        top.addWidget(title)
-        top.addStretch(1)
-        top.addWidget(QLabel(t("lang_label")))
+        title.setStyleSheet("font-size:%dpt; font-weight:bold;" % (pt + 6))
+        hh.addWidget(title)
+        hh.addSpacing(24)
+        self.tab_group = QButtonGroup(self)
+        self.tab_btns = []
+        for i, key in enumerate(("tab_gv", "tab_param")):
+            b = button(t(key), "tab")
+            b.setCheckable(True)
+            self.tab_group.addButton(b, i)
+            self.tab_btns.append(b)
+            hh.addWidget(b)
+        hh.addStretch(1)
+        outer.addWidget(head)
+
+        # 공통 막대: 언어, 글자 크기, 비밀번호 변경, 설정, 도구, 공유 상태, 버전
+        bar = QFrame()
+        bar.setObjectName("commonBar")
+        bh = QHBoxLayout(bar)
+        bh.setContentsMargins(16, 6, 16, 6)
+        bh.addWidget(QLabel(t("lang_label")))
         self.lang = QComboBox()
         for code, label in LANGS.items():
             self.lang.addItem(label, code)
         self.lang.setCurrentIndex(list(LANGS).index(i18n.get_lang()))
         self.lang.currentIndexChanged.connect(self.change_lang)
-        top.addWidget(self.lang)
-        top.addWidget(QLabel(t("font_size")))
-        top.addWidget(button("A−", slot=lambda: self.change_font(-1)))
-        top.addWidget(button("A+", slot=lambda: self.change_font(1)))
-        outer.addLayout(top)
+        bh.addWidget(self.lang)
+        bh.addSpacing(10)
+        bh.addWidget(QLabel(t("font_size")))
+        bh.addWidget(button("A−", slot=lambda: self.change_font(-1)))
+        bh.addWidget(button("A+", slot=lambda: self.change_font(1)))
+        bh.addSpacing(10)
+        bh.addWidget(button("🔑 " + t("change_pw"), slot=lambda: OD.change_password(self, self.cfg)))
+        bh.addWidget(button("⚙ " + t("settings_btn"), slot=self.open_settings))
+        tools = QToolButton()
+        tools.setText(t("tools_menu"))
+        tools.setPopupMode(QToolButton.InstantPopup)
+        tools.setStyleSheet("QToolButton { background:#f3f4f6; border:1px solid #cfd5df; border-radius:10px;"
+                            " padding:8px 16px; } QToolButton::menu-indicator { image:none; }")
+        menu = QMenu(tools)
+        for key, fn in (("logs_btn", self.open_logs), ("restore_btn", self.open_restore),
+                        ("update_check_btn", lambda: self.check_share(manual=True)),
+                        ("update_file_btn", self.update_from_folder)):
+            menu.addAction(t(key), fn)
+        tools.setMenu(menu)
+        bh.addWidget(tools)
+        bh.addStretch(1)
+        self.sync_lbl = QLabel("")
+        bh.addWidget(self.sync_lbl)
+        bh.addSpacing(12)
+        ver = QLabel(t("version_label", v=__version__))
+        ver.setObjectName("muted")
+        bh.addWidget(ver)
+        for wdg in [x for x in bar.children() + head.children() if isinstance(x, (QLabel, QPushButton, QToolButton, QComboBox))]:
+            wdg.setMinimumWidth(wdg.sizeHint().width())       # 좁은 창에서도 글자가 잘리지 않게
+        outer.addWidget(bar)
 
-        body = QHBoxLayout()
-        outer.addLayout(body, 1)
+        self.stack = QStackedWidget()
+        body = QWidget()
+        bl = QVBoxLayout(body)
+        bl.setContentsMargins(14, 10, 14, 10)
+        bl.addWidget(self.stack)
+        outer.addWidget(body, 1)
+        self.setCentralWidget(central)
 
-        # 왼쪽: 입력 카드들
-        left = QWidget()
-        lv = QVBoxLayout(left)
-        lv.setContentsMargins(0, 0, 6, 0)
+        self.gv_page = GvPage(self)
+        self.stack.addWidget(self.gv_page)
+        self.stack.addWidget(self.build_param_page(pt))
+        self.tab_group.idClicked.connect(self.set_tab)
+        self.set_tab(1 if self.cfg.get("last_tab", "param") == "param" else 0, save=False)
+        self.reload_samples(self.cfg.get("selected_sample"))
+        self.show_target()
+        self.update_sync_label()
+        self.update_last_result()
+
+    def set_tab(self, i, save=True):
+        self.stack.setCurrentIndex(i)
+        self.tab_btns[i].setChecked(True)
+        if save:
+            self.cfg["last_tab"] = "param" if i == 1 else "gv"
+            config.save(self.cfg)
+
+    def build_param_page(self, pt):
+        col = QWidget()
+        col.setMaximumWidth(820)
+        lv = QVBoxLayout(col)
+        lv.setContentsMargins(0, 0, 0, 0)
         lv.setSpacing(10)
 
         c1 = Card(t("model_title"))
@@ -185,69 +343,47 @@ class MainWindow(QMainWindow):
         self.check_btn = button("✔  " + t("check_btn"), "big", self.on_check)
         self.check_btn.setMinimumHeight(70)
         lv.addWidget(self.check_btn)
+        h = QHBoxLayout()
+        self.last_lbl = QLabel("")
+        self.last_lbl.setWordWrap(True)
+        h.addWidget(self.last_lbl, 1)
+        self.again_btn = button(t("show_result"), slot=self.show_result_dialog)
+        h.addWidget(self.again_btn)
+        lv.addLayout(h)
 
         c4 = Card(t("relax_title"))
         c4.lay.addWidget(button(t("relax_btn"), "warn", self.open_relax))
         lv.addWidget(c4)
-
-        c5 = Card(t("tools"))
-        g1 = QHBoxLayout()
-        g1.addWidget(button(t("logs_btn"), slot=self.open_logs))
-        g1.addWidget(button(t("restore_btn"), slot=self.open_restore))
-        g1.addWidget(button(t("settings_btn"), slot=self.open_settings))
-        c5.lay.addLayout(g1)
-        g2 = QHBoxLayout()
-        g2.addWidget(button(t("update_check_btn"), slot=lambda: self.check_share(manual=True)))
-        g2.addWidget(button(t("update_file_btn"), slot=self.update_from_folder))
-        c5.lay.addLayout(g2)
-        lv.addWidget(c5)
-        lv.addStretch(1)
-        ver = QLabel(t("version_label", v=__version__))
-        ver.setObjectName("muted")
-        lv.addWidget(ver)
-
-        scroll = QScrollArea()
-        scroll.setWidget(left)
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.NoFrame)
-        scroll.setMinimumWidth(560)
-        scroll.setMaximumWidth(700)
-        body.addWidget(scroll)
-
-        # 오른쪽: 결과
-        right = Card(t("result_title"))
-        self.banner = QLabel(t("result_placeholder"))
-        self.banner.setAlignment(Qt.AlignCenter)
-        self.banner.setWordWrap(True)
-        self.banner.setMinimumHeight(90)
-        self.set_banner("idle", t("result_placeholder"))
-        right.lay.addWidget(self.banner)
-        self.panel = ResultPanel("fix_btn", int(self.cfg.get("result_font_size", 15)))
-        self.panel.fix_requested.connect(self.on_fix)
-        self.panel.font_changed.connect(self.save_result_font)
-        right.lay.addWidget(self.panel, 1)
         if self.mapper.errors and not self.mapper.params:
             warn = QLabel(t("mapping_missing"))
             warn.setWordWrap(True)
             warn.setStyleSheet("color:%s;" % ORANGE)
-            right.lay.addWidget(warn)
-        body.addWidget(right, 1)
+            lv.addWidget(warn)
+        lv.addStretch(1)
 
-        self.setCentralWidget(central)
-        self.reload_samples(self.cfg.get("selected_sample"))
-        self.show_target()
-        if self.check is not None:
-            self.show_check(self.check)
+        holder = QWidget()
+        hz = QHBoxLayout(holder)
+        hz.setContentsMargins(0, 0, 0, 0)
+        hz.addStretch(1)
+        hz.addWidget(col, 100)
+        hz.addStretch(1)
+        scroll = QScrollArea()
+        scroll.setWidget(holder)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        return scroll
 
-    def set_banner(self, kind, text):
-        color = {"ok": GREEN, "diff": ORANGE, "fail": RED}.get(kind)
-        pt = int(self.cfg.get("font_size", 14))
-        if color:
-            self.banner.setStyleSheet("background:%s; color:white; border-radius:14px; font-weight:bold;"
-                                      "font-size:%dpt; padding:16px;" % (color, pt + (14 if kind == "ok" else 8)))
-        else:
-            self.banner.setStyleSheet("color:#6b7280; font-size:%dpt; padding:16px;" % (pt + 2))
-        self.banner.setText(text)
+    def update_last_result(self):
+        if not hasattr(self, "last_lbl"):
+            return
+        res = self.check
+        self.again_btn.setVisible(res is not None)
+        if res is None:
+            self.last_lbl.setText("")
+            return
+        txt = ("✔ " + t("result_ok")) if res.ok else t("result_diff", n=len(res.items))
+        self.last_lbl.setText(t("last_result", time=self.check_time.strftime("%H:%M:%S"), text=txt))
+        self.last_lbl.setStyleSheet("color:%s; font-weight:bold;" % (GREEN if res.ok else ORANGE))
 
     def change_lang(self):
         code = self.lang.currentData()
@@ -294,8 +430,7 @@ class MainWindow(QMainWindow):
             config.save(self.cfg)
         self.check = None
         self.show_target()
-        self.set_banner("idle", t("result_placeholder"))
-        self.panel.set_items([])
+        self.update_last_result()
 
     def show_target(self):
         if getattr(self, "target", None):
@@ -394,27 +529,35 @@ class MainWindow(QMainWindow):
     def on_check(self):
         res = self.run_compare(samples.CAT_CORRECT, self.current_sample(), self)
         self.check = res
-        if res is None:
-            self.set_banner("idle", t("result_placeholder"))
-            self.panel.set_items([])
+        self.check_time = datetime.now()
+        self.update_last_result()
+        if res is not None:
+            self.show_result_dialog()
+
+    def show_result_dialog(self):
+        """결과를 팝업으로. 이미 떠 있으면(수정 후 다시 체크) 내용만 바꾼다."""
+        if self.check is None:
             return
-        self.show_check(res)
+        if self.result_dlg is not None:
+            self.result_dlg.set_result(self.check)
+            return
+        d = ResultDialog(self)
+        d.set_result(self.check)
+        self.result_dlg = d
+        try:
+            d.exec()
+        finally:
+            self.result_dlg = None
 
-    def show_check(self, res):
-        if res.ok:
-            self.set_banner("ok", "✔  " + t("result_ok"))
-        else:
-            self.set_banner("diff", t("result_diff", n=len(res.items)))
-        self.panel.set_items(res.items)
-
-    def on_fix(self):
-        sel = self.panel.selected()
+    def on_fix(self, parent=None):
+        parent = parent or self
+        sel = self.result_dlg.panel.selected() if self.result_dlg else []
         if not self.check or not sel:
-            message(self, "warn", t("warn_title"), t("nothing_selected"))
+            message(parent, "warn", t("warn_title"), t("nothing_selected"))
             return
-        if not ask(self, t("fix_btn"), t("fix_confirm", n=len(sel)), kind="warn"):
+        if not ask(parent, t("fix_btn"), t("fix_confirm", n=len(sel)), kind="warn"):
             return
-        self.do_fix(self.check, sel, samples.CAT_CORRECT, self.current_sample(), self, "FIX")
+        self.do_fix(self.check, sel, samples.CAT_CORRECT, self.current_sample(), parent, "FIX")
         self.on_check()
 
     def do_fix(self, check, selected, cat, name, parent, action):
@@ -452,7 +595,8 @@ class MainWindow(QMainWindow):
         from .common import require_password
         if not require_password(self, self.cfg):
             return
-        if OD.SettingsDialog(self, self.cfg).exec():
+        if OD.SettingsDialog(self, self.cfg, self.shared).exec():
+            self.apply_window()
             self.station = targets.detect_station(self.cfg.get("ip_map", []), self.ips)
             logger.set_context(self.pc_log_text())
             self.find_target(quiet=True)

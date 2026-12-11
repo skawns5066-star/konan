@@ -2,7 +2,7 @@
 import os
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView,
                                QLabel, QLineEdit, QListWidget, QPlainTextEdit, QSplitter, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
@@ -15,12 +15,39 @@ from .results import ResultPanel
 
 # ---------------------------------------------------------------- 설정
 class SettingsDialog(QDialog):
-    def __init__(self, parent, cfg):
+    def __init__(self, parent, cfg, shared=None):
         super().__init__(parent)
         self.cfg = cfg
+        self.shared = shared
+        self.main = parent
         self.setWindowTitle(t("settings_title"))
-        self.resize(1000, 760)
+        self.resize(1000, 820)
         lay = QVBoxLayout(self)
+        if shared is not None:      # 창 크기: 13대 PC 공통 (공유 폴더로 동기화)
+            win = Card(t("win_title"))
+            cur = shared.window()
+            h = QHBoxLayout()
+            self.win_w, self.win_h = QSpinBox(), QSpinBox()
+            for sp, v in ((self.win_w, cur["w"]), (self.win_h, cur["h"])):
+                sp.setRange(0, 7680)
+                sp.setSingleStep(10)
+                sp.setValue(v)
+                sp.setMinimumWidth(120)
+            h.addWidget(QLabel(t("win_w")))
+            h.addWidget(self.win_w)
+            h.addWidget(QLabel(t("win_h")))
+            h.addWidget(self.win_h)
+            h.addWidget(button(t("win_take"), slot=self._take_size))
+            h.addStretch(1)
+            win.lay.addLayout(h)
+            self.win_lock = QCheckBox(t("win_lock"))
+            self.win_lock.setChecked(cur["locked"])
+            win.lay.addWidget(self.win_lock)
+            hint = QLabel(t("win_hint"))
+            hint.setObjectName("muted")
+            hint.setWordWrap(True)
+            win.lay.addWidget(hint)
+            lay.addWidget(win)
         form = QFormLayout()
         self.root = QLineEdit(cfg.get("inspect_root", ""))
         self.upd = QLineEdit(cfg.get("update_dir", ""))
@@ -52,7 +79,6 @@ class SettingsDialog(QDialog):
         self.keys.setMaximumHeight(110)
         lay.addWidget(self.keys)
         bar = QHBoxLayout()
-        bar.addWidget(button(t("change_pw"), slot=self.change_pw))
         bar.addStretch(1)
         bar.addWidget(button(t("cancel"), slot=self.reject))
         bar.addWidget(button(t("save"), "primary", self.save))
@@ -74,34 +100,13 @@ class SettingsDialog(QDialog):
         self.ip.setCellWidget(r, 2, cb)
         self.ip.setItem(r, 3, QTableWidgetItem(str(e.get("index", ""))))
 
+    def _take_size(self):
+        sz = self.main.size()
+        self.win_w.setValue(sz.width())
+        self.win_h.setValue(sz.height())
+
     def change_pw(self):
-        d = QDialog(self)
-        d.setWindowTitle(t("change_pw"))
-        f = QFormLayout(d)
-        cur, new, new2 = QLineEdit(), QLineEdit(), QLineEdit()
-        for e in (cur, new, new2):
-            e.setEchoMode(QLineEdit.Password)
-        f.addRow(t("pw_cur"), cur)
-        f.addRow(t("pw_new"), new)
-        f.addRow(t("pw_confirm"), new2)
-        bar = QHBoxLayout()
-        bar.addStretch(1)
-        bar.addWidget(button(t("cancel"), slot=d.reject))
-        bar.addWidget(button(t("ok"), "primary", d.accept))
-        f.addRow(bar)
-        if not d.exec():
-            return
-        if not config.verify_password(self.cfg, cur.text()):
-            message(self, "error", t("change_pw"), t("pw_wrong"))
-        elif not new.text():
-            message(self, "warn", t("change_pw"), t("pw_empty"))
-        elif new.text() != new2.text():
-            message(self, "warn", t("change_pw"), t("pw_mismatch"))
-        else:
-            config.set_password(self.cfg, new.text())
-            config.save(self.cfg)
-            logger.log("PASSWORD", "관리자 비밀번호 변경")
-            message(self, "ok", t("change_pw"), t("pw_changed"))
+        change_password(self, self.cfg)
 
     def save(self):
         try:
@@ -129,11 +134,58 @@ class SettingsDialog(QDialog):
         self.cfg["ip_map"] = ipmap
         self.cfg["restart_param_keys"] = keys
         config.save(self.cfg)
+        if self.shared is not None:
+            win = (self.win_w.value(), self.win_h.value(), self.win_lock.isChecked())
+            old = self.shared.window()
+            if win != (old["w"], old["h"], old["locked"]):
+                st = self.shared.set_window(*win)
+                logger.log("WINDOW", "창 크기 %dx%d 고정=%s (13대 공통, 동기화: %s)" % (win + (st,)))
         logger.log("SETTINGS", "설정 변경", ["%s: %s -> %s" % (k, before[k], self.cfg.get(k)) for k in before
                                           if before[k] != self.cfg.get(k)] +
                    ["IP 목록 %d개, 재시작 ParamKey %d개" % (len(ipmap), len(keys))])
         message(self, "ok", t("settings_title"), t("settings_saved"))
         self.accept()
+
+
+def change_password(parent, cfg):
+    """관리자 비밀번호 변경. 공유 설정이 있으면 13대 PC 공통으로 바꾼다."""
+    from .. import shared as SH
+    sh = SH.current()
+    d = QDialog(parent)
+    d.setWindowTitle(t("change_pw"))
+    f = QFormLayout(d)
+    cur, new, new2 = QLineEdit(), QLineEdit(), QLineEdit()
+    for e in (cur, new, new2):
+        e.setEchoMode(QLineEdit.Password)
+    f.addRow(t("pw_cur"), cur)
+    f.addRow(t("pw_new"), new)
+    f.addRow(t("pw_confirm"), new2)
+    if sh is not None:
+        note = QLabel(t("pwc_shared"))
+        note.setObjectName("muted")
+        f.addRow(note)
+    bar = QHBoxLayout()
+    bar.addStretch(1)
+    bar.addWidget(button(t("cancel"), slot=d.reject))
+    bar.addWidget(button(t("ok"), "primary", d.accept))
+    f.addRow(bar)
+    if not d.exec():
+        return
+    if not SH.verify_password(cfg, cur.text()):
+        message(parent, "error", t("change_pw"), t("pw_wrong"))
+    elif not new.text():
+        message(parent, "warn", t("change_pw"), t("pw_empty"))
+    elif new.text() != new2.text():
+        message(parent, "warn", t("change_pw"), t("pw_mismatch"))
+    else:
+        if sh is not None:
+            st = sh.set_password(new.text())
+            logger.log("PASSWORD", "관리자 비밀번호 변경 (13대 공통, 공유 동기화: %s)" % st)
+        else:
+            config.set_password(cfg, new.text())
+            config.save(cfg)
+            logger.log("PASSWORD", "관리자 비밀번호 변경")
+        message(parent, "ok", t("change_pw"), t("pw_changed"))
 
 
 # ---------------------------------------------------------------- 결과 안내 (수정/적용/복원 공통)

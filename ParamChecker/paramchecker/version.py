@@ -1,5 +1,5 @@
 """버전 번호는 여기 한 곳에서만 관리한다 (build.bat 가 version.txt 를 이 값으로 만든다)."""
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 
 def parse_version(text):
