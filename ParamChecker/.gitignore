@@ -1,8 +1,0 @@
-build/
-dist/
-*.spec
-version.txt
-data/
-logs/
-backup/
-update_tmp/

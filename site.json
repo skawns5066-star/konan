@@ -1,5 +1,0 @@
-{
-  "_comment": "13대가 같은 내용. shared_dir: 설정 동기화/로그 모음 폴더(모든 PC 쓰기), release_dir: 배포본 폴더(업데이트 확인). 마스터 PC IP 에 맞게 고친다. 비우면 동기화/업데이트를 하지 않는다.",
-  "shared_dir": "\\\\192.168.0.11\\PxInventory\\LightGV_shared",
-  "release_dir": "\\\\192.168.0.11\\PxInventory\\LightGV_release"
-}

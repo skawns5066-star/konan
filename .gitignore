@@ -1,3 +1,11 @@
+build/
+dist/
+*.spec
+version.txt
+data/
+logs/
+backup/
+update_tmp/
 __pycache__/
 *.pyc
-logs/
+.pytest_cache/
