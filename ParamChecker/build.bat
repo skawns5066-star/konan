@@ -1,10 +1,16 @@
 @echo off
 rem ===== ParamChecker build: ParamChecker.exe + Updater.exe + version.txt + update-folder package =====
-rem First time only:  py -3 -m pip install -r requirements.txt
+rem Build tools are installed automatically (offline) from offline_packages\ when missing.
 rem The version number lives only in paramchecker\version.py. Describe changes in CHANGELOG.md.
 cd /d "%~dp0"
 set PY=py -3
 where py >nul 2>nul || set PY=python
+
+%PY% -c "import PySide6, PyInstaller, pytest" >nul 2>nul
+if errorlevel 1 (
+  echo [0/4] Installing build tools offline from offline_packages\
+  %PY% -m pip install --no-index --find-links offline_packages -r requirements.txt || (echo Offline install failed & pause & exit /b 1)
+)
 
 echo [1/4] Unit tests
 %PY% -m pytest -q tests || (echo Tests failed - build stopped & pause & exit /b 1)
