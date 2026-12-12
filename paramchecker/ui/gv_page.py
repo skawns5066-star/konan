@@ -240,9 +240,18 @@ class GvPage(QWidget):
             old.deleteLater()
 
     # ---------------------------------------------------------------- 1. 메인
-    def show_main(self):
+    def on_main_page(self):
+        return not isinstance(self.stack.currentWidget(), TablePage)
+
+    def show_main(self, sync=True):
+        if hasattr(self, "model") and self.on_main_page():
+            try:
+                self.cfg["last_model"] = self.model.text().strip()   # 입력 중이던 모델명 유지
+            except RuntimeError:
+                pass
         self.unlocked = False
-        self.shared.sync()               # 다른 PC 에서 추가/수정한 항목을 받아온다
+        if sync:
+            self.shared.sync()           # 다른 PC 에서 추가/수정한 항목을 받아온다
         self.main.update_sync_label() if hasattr(self.main, "sync_lbl") else None
         self.load_exponents()
         page = QWidget()

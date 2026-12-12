@@ -5,8 +5,9 @@ site.json (프로그램 폴더, 13대가 같은 파일):
      "release_dir": "\\\\192.168.0.11\\PxInventory\\LightGV_release"}   # 배포본(업데이트) 폴더 (모든 PC 읽기 가능)
 
 1) 설정 동기화
-   공유 폴더의 shared_config.json 에 '키 -> {t: 수정 시각, by: PC, v: 값(None=삭제)}' 지도를 둔다.
-   PC 는 자기 설정에서 바뀐 키만 새 시각으로 기록하고, 공유본과 키마다 '더 최근 것'을 골라 합친 뒤 양쪽에 쓴다.
+   공유 폴더의 shared_config.json 에 '키 -> {n: 순번, v: 값(None=삭제), by: PC}' 지도를 둔다.
+   PC 는 자기 설정에서 바뀐 키만 올리고(올리는 순간 공유본의 가장 큰 순번 + 1), 공유본 전체를 받아 적용한다.
+   순번은 공유본 하나에서 매기므로 PC 시계가 서로 달라도 '나중에 올린 것' 이 정확히 이긴다.
    그래서 공유 폴더가 꺼져 있을 때 고친 내용도 다음 연결 때 합쳐지고, 두 PC 가 다른 항목을 동시에 고쳐도 서로 지우지 않는다.
    동기화 대상: 항목 목록(+ 창에서 만든 규격 포함), 목표 GV 수정값, 비밀번호, 기본 목표 GV, 반응 지수 덮어쓰기.
    PC 별로 다른 것(언어, 글자 크기, 파일 경로 기억, 시도 횟수, 마지막 모델명)은 동기화하지 않는다.
@@ -105,35 +106,39 @@ def unflatten(flat, cfg):
             cfg.pop(k, None)
 
 
-def _newer(a, b):
-    """두 기록 중 더 최근 것 (같은 시각이면 PC 이름으로 정해 모든 PC 가 같은 결론을 낸다)."""
-    if b is None:
-        return a
-    if a is None:
-        return b
-    return a if (a["t"], a.get("by", "")) >= (b["t"], b.get("by", "")) else b
+def _seq(rec):
+    """기록의 순번. 예전 형식(시각만 있는 기록)은 0 으로 본다."""
+    try:
+        return int(rec.get("n", 0))
+    except (TypeError, ValueError, AttributeError):
+        return 0
 
 
-def merge(a, b):
-    return {k: _newer(a.get(k), b.get(k)) for k in set(a) | set(b)}
+def record_changes(cfg, host=None, now=None):
+    """마지막 동기화 이후 이 PC 에서 바뀐 키를 '올릴 것(pending)' 에 적어 둔다. 바뀐 키 수를 반환.
 
-
-def record_changes(cfg, host, now=None):
-    """마지막 동기화 이후 이 PC 에서 바뀐 키를 새 시각으로 기록한다. 바뀐 키 수를 반환."""
+    시각은 적지 않는다: PC 마다 시계가 달라서, 시계가 늦은 PC 에서 바꾼 값이 '옛날 것' 으로 판정돼 지고
+    되돌아가는 문제가 있었다. 순서는 공유 폴더에 올리는 순간 공유본의 순번(n)으로 정한다 (sync 참고).
+    """
     st = cfg.setdefault("sync", {})
-    mp, base = st.setdefault("map", {}), st.get("base", {})
-    flat, now, n = flatten(cfg), now or _now(), 0
-    for k in set(flat) | set(base):
+    pending, base = st.setdefault("pending", {}), st.get("base", {})
+    flat, n = flatten(cfg), 0
+    for k in set(flat) | set(base) | set(pending):
         if flat.get(k) != base.get(k):
-            mp[k] = {"t": now, "by": host, "v": flat.get(k)}
+            pending[k] = flat.get(k)        # None = 이 PC 에서 지움
             n += 1
+        elif k in pending:
+            pending.pop(k)                  # 바꿨다가 원래대로 되돌림
     return n
 
 
 def _apply(cfg, mp):
-    unflatten({k: r["v"] for k, r in mp.items() if r["v"] is not None}, cfg)
-    cfg["sync"]["map"] = mp
-    cfg["sync"]["base"] = flatten(cfg)
+    unflatten({k: r["v"] for k, r in mp.items() if r.get("v") is not None}, cfg)
+    st = cfg.setdefault("sync", {})
+    st.pop("map", None)                     # 예전 형식의 자리 (이제 공유본이 기준)
+    st["pending"] = {}
+    st["seen"] = max((_seq(r) for r in mp.values()), default=0)
+    st["base"] = flatten(cfg)
 
 
 def _read_json(path):
@@ -149,8 +154,9 @@ def _write_json_atomic(path, data):
     os.replace(tmp, path)
 
 
-def _lock(d, tries=15):
-    p = Path(d) / LOCK_FILE
+def _lock(d, tries=15, name=LOCK_FILE, stale_s=LOCK_STALE_S):
+    """공유 폴더에 잠금 파일을 만든다 (한 번에 한 PC 만 공유 파일을 고치게). 실패하면 None."""
+    p = Path(d) / name
     for _ in range(tries):
         try:
             fd = os.open(p, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -159,7 +165,7 @@ def _lock(d, tries=15):
             return p
         except FileExistsError:
             try:
-                if time.time() - p.stat().st_mtime > LOCK_STALE_S:      # 쓰다 꺼진 PC 가 남긴 잠금
+                if time.time() - p.stat().st_mtime > stale_s:      # 쓰다 꺼진 PC 가 남긴 잠금
                     p.unlink()
                     continue
             except OSError:
@@ -169,9 +175,15 @@ def _lock(d, tries=15):
 
 
 def sync(cfg, shared_dir, host=None, log_file=None, now=None):
-    """설정을 공유 폴더와 합친다. 반환: 'ok' | 'offline'(이 PC 설정으로 계속) | 'busy'(다음에 다시) | 'off'(site.json 없음).
+    """설정을 공유 폴더와 합친다. 반환: 'ok' | 'offline'(이 PC 설정으로 계속) | 'busy'(다음에 다시) | 'off'(공유 폴더 없음).
 
+    공유 폴더의 shared_config.json = {"map": {키: {"n": 순번, "v": 값(None=삭제), "by": PC, "t": 기록 시각(참고용)}}}
+      1) 이 PC 에서 바뀐 키를 pending 에 적는다 (record_changes)
+      2) 잠금 -> 공유본 읽기 -> 공유본의 가장 큰 순번 + 1 을 이 PC 의 바뀐 키들에 붙여 공유본에 쓴다
+         => 나중에 '올린' 것이 이긴다. PC 시계와 상관없이 모든 PC 가 같은 순서를 본다.
+      3) 공유본 전체를 이 PC 설정에 적용 (다른 PC 가 바꾼 것 받기)
     처음 동기화하는 PC 는 공유본을 먼저 받아들이고(다른 PC 에서 지운 항목을 되살리지 않도록), 공유본에 없는 키만 올린다.
+    공유 폴더가 안 되면 pending 이 남아 있다가 다음 연결 때 올라간다.
     """
     if not shared_dir:
         return "off"
@@ -188,10 +200,15 @@ def sync(cfg, shared_dir, host=None, log_file=None, now=None):
     try:
         path = Path(shared_dir) / SHARED_FILE
         remote = _read_json(path).get("map", {})
+        merged = dict(remote)
         if first:
-            flat, now = flatten(cfg), now or _now()
-            st["map"] = {k: {"t": now, "by": host, "v": v} for k, v in flat.items() if k not in remote}
-        merged = merge(st.get("map", {}), remote)
+            pending = {k: v for k, v in flatten(cfg).items() if k not in remote}
+        else:
+            pending = dict(st.get("pending", {}))
+        top = max((_seq(r) for r in remote.values()), default=0)
+        stamp = now or _now()
+        for k, v in pending.items():
+            merged[k] = {"n": top + 1, "v": v, "by": host, "t": stamp}
         if merged != remote:
             _write_json_atomic(path, {"map": merged, "updated": _now(), "by": host})
     except (OSError, ValueError):
@@ -208,14 +225,16 @@ def sync(cfg, shared_dir, host=None, log_file=None, now=None):
 
 
 def reset_key(shared_dir, key, host=None):
-    """(관리자) 공유 설정의 키 하나를 '지금 삭제됨'으로 기록 -> 13대가 다음 동기화 때 지운다 (예: password -> 1234 로 초기화)."""
+    """(관리자) 공유 설정의 키 하나를 '지금 삭제됨'으로 기록 -> 13대가 다음 동기화 때 지운다."""
     lock = _lock(shared_dir)
     if not lock:
         raise OSError("공유 설정이 사용 중입니다. 잠시 후 다시 실행하세요.")
     try:
         path = Path(shared_dir) / SHARED_FILE
         data = _read_json(path)
-        data.setdefault("map", {})[key] = {"t": _now(), "by": host or socket.gethostname(), "v": None}
+        mp = data.setdefault("map", {})
+        top = max((_seq(r) for r in mp.values()), default=0)
+        mp[key] = {"n": top + 1, "v": None, "by": host or socket.gethostname(), "t": _now()}
         _write_json_atomic(path, data)
     finally:
         lock.unlink()

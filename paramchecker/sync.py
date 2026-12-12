@@ -158,6 +158,7 @@ class SyncReport:
         self.deleted_share = []   # 이 PC 에서 지운 견본을 공유에서도 지움 (공유 specs\\_old 에 보관)
         self.files = []           # 받은 매핑/언어 파일
         self.failed = []          # (항목, 오류)
+        self.busy = False         # 다른 PC 가 동기화 중이라 이번엔 못 함 (잠시 후 다시)
 
     @property
     def changed_local(self):
@@ -173,18 +174,6 @@ class SyncReport:
     def __bool__(self):
         return bool(self.downloaded or self.uploaded or self.deleted_local or self.deleted_share
                     or self.files or self.failed)
-
-
-def _newest_mtime(folder):
-    """견본 폴더 안 파일 중 가장 최근 수정 시각 (양쪽에서 모두 고친 경우 나중 것을 고르는 데 사용)."""
-    t = 0.0
-    for dp, _dn, fns in os.walk(folder):
-        for fn in fns:
-            try:
-                t = max(t, os.path.getmtime(os.path.join(dp, fn)))
-            except OSError:
-                pass
-    return t
 
 
 def _copy_dir_replace(src, dst, old_dir=None):
@@ -203,69 +192,180 @@ def _copy_dir_replace(src, dst, old_dir=None):
     os.rename(tmp, dst)
 
 
-def auto_sync(share, backup_root, state=None):
-    """공유 폴더와 이 PC 의 견본을 양방향으로 자동으로 맞춘다 (묻는 창 없음). 매핑/언어 파일은 공유본을 받는다.
+INDEX_FILE = "_index.json"      # 공유 specs 폴더의 견본 목록 (13대가 같이 보는 '정답')
+INDEX_LOCK = "_index.lock"
 
-    견본마다 '마지막으로 맞췄을 때의 지문'(state) 과 지금 이 PC / 공유 폴더의 지문을 비교한다.
-      - 한쪽만 바뀜 -> 바뀐 쪽으로 맞춤 (이 PC 가 바뀌었으면 올리고, 공유가 바뀌었으면 받음)
-      - 양쪽 다 바뀜 -> 파일 수정 시각이 나중인 쪽으로 (진 쪽은 백업)
-      - 한 번도 맞춘 적 없는데 양쪽에 있고 다름 -> 공유본을 받음 (새로 설치한 PC 의 기본 견본이 덮어쓰지 않게)
-      - 지운 견본 -> 다른 쪽이 그동안 안 고쳤으면 다른 쪽에서도 지움, 고쳤으면 고친 것을 살림
-    받거나 지우기 전 이 PC 의 견본은 backup\\_sync\\날짜시간 에, 공유 쪽 덮어쓴/지운 견본은 공유 specs\\_old 에 보관.
+
+def _seq(e):
+    try:
+        return int(e.get("n", 0))
+    except (TypeError, ValueError, AttributeError):
+        return 0
+
+
+def _local_fps():
+    out = {}
+    for cat in samples.CATEGORIES:
+        for name in samples.list_samples(cat):
+            h = samples.fingerprint(samples.sample_dir(cat, name))
+            if h:
+                out["%s/%s" % (cat, name)] = h
+    return out
+
+
+def auto_sync(share, backup_root, state=None, host=None):
+    """공유 폴더와 이 PC 의 견본을 자동으로 맞춘다 (묻는 창 없음). 매핑/언어 파일은 공유본을 받는다.
+
+    공유 폴더 specs\\_index.json = {"map": {"분류/견본이름": {"n": 순번, "h": 지문 또는 null(삭제됨), "by": PC, "t": 시각}}}
+    이 목록이 13대 공통의 정답이다. 견본 폴더가 아니라 이 목록으로 '있다/지워졌다' 를 판단하므로
+    지운 견본은 '삭제됨' 기록이 남아, 꺼져 있던 PC 나 옛 패키지 복사로 되살아나지 않는다.
+
+      1) 잠금 (한 번에 한 PC)
+      2) 이 PC 에서 마지막 동기화 이후 바뀐 견본 = 지금 지문 != 마지막으로 맞춘 지문(state["specs"])
+         (추가, 수정, 삭제. 이름변경 = 옛 이름 삭제 + 새 이름 추가)
+         -> 목록에 '가장 큰 순번 + 1' 로 기록하고 내용을 공유 폴더에 올림 / 공유에서 치움(specs\\_old 보관)
+         순번은 공유 목록 하나에서 매기므로 PC 시계와 상관없이 '나중에 올린 것' 이 이긴다.
+      3) 목록 전체를 이 PC 에 적용: 있어야 할 견본은 받고(지문이 다르면), 삭제된 견본은 지운다(백업)
+      4) 이 PC 의 지금 지문을 '마지막으로 맞춘 지문' 으로 저장
+    처음 맞추는 PC(기록 없음)는 공유 목록을 먼저 따르고, 목록에 없는 자기 견본만 올린다.
     """
+    import socket
+    from .gv import sync as gvsync
+    host = host or socket.gethostname()
     state = state if state is not None else load_state()
     rep = SyncReport()
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     bdir = os.path.join(backup_root, "_sync", stamp)
     sroot = os.path.join(share, "specs")
-    for cat in samples.CATEGORIES:
-        names = set(samples.list_samples(cat)) | set(samples.list_samples(cat, sroot))
-        names |= {k.split("/", 1)[1] for k in state["specs"] if k.split("/", 1)[0] == cat}
-        for name in sorted(names):
-            rel = "%s/%s" % (cat, name)
-            lp, sp = samples.sample_dir(cat, name), samples.sample_dir(cat, name, sroot)
-            lh = samples.fingerprint(lp) if os.path.isdir(lp) else None
-            sh = samples.fingerprint(sp) if os.path.isdir(sp) else None
-            last = state["specs"].get(rel)
-            old_share = os.path.join(sroot, "_old", cat, "%s_%s" % (name, stamp))
-            try:
-                if lh == sh:
-                    action = None
-                elif lh is None and sh is None:
-                    action = None
-                elif lh is None:                      # 이 PC 에 없음
-                    action = "delete_share" if (last and sh == last) else "download"
-                elif sh is None:                      # 공유에 없음
-                    action = "delete_local" if (last and lh == last) else "upload"
-                elif last is None:
-                    action = "download"
-                elif lh == last:
-                    action = "download"
-                elif sh == last:
-                    action = "upload"
-                else:                                 # 양쪽 다 고침
-                    action = "upload" if _newest_mtime(lp) > _newest_mtime(sp) else "download"
+    os.makedirs(sroot, exist_ok=True)
+    lock = gvsync._lock(sroot, tries=25, name=INDEX_LOCK, stale_s=180)
+    if not lock:
+        rep.busy = True
+        return rep
+    try:
+        ipath = os.path.join(sroot, INDEX_FILE)
+        try:
+            with open(ipath, "r", encoding="utf-8") as f:
+                index = json.load(f).get("map", {})
+        except FileNotFoundError:
+            index = None
+        dirty = index is None
+        if index is None:                    # 처음: 공유 폴더에 있는 견본들로 목록을 만든다
+            index = {}
+            for cat in samples.CATEGORIES:
+                for name in samples.list_samples(cat, sroot):
+                    h = samples.fingerprint(samples.sample_dir(cat, name, sroot))
+                    if h:
+                        index["%s/%s" % (cat, name)] = {"n": 0, "h": h, "by": "init", "t": _now()}
+        top = max((_seq(e) for e in index.values()), default=0)
+        base = state.get("specs") or {}
+        first = not state.get("specs_synced") and not base     # 1.1.1 에서 맞춘 기록이 있으면 이어서 쓴다
+        cur = _local_fps()
+        if first:
+            # 처음 맞추는 PC: 목록에 없는 자기 견본만 올린다 (목록에 있는 것은 공유본을 따른다)
+            changes = {rel: h for rel, h in cur.items() if rel not in index}
+        else:
+            changes = {rel: cur.get(rel) for rel in set(cur) | set(base) if cur.get(rel) != base.get(rel)}
 
-                if action == "download":
-                    _copy_dir_replace(sp, lp, os.path.join(bdir, cat, name) if os.path.isdir(lp) else None)
-                    rep.downloaded.append(rel)
-                elif action == "upload":
-                    _copy_dir_replace(lp, sp, old_share if os.path.isdir(sp) else None)
-                    rep.uploaded.append(rel)
-                elif action == "delete_local":
-                    samples.delete_sample(cat, name, backup_root)
-                    rep.deleted_local.append(rel)
-                elif action == "delete_share":
-                    os.makedirs(os.path.dirname(old_share), exist_ok=True)
-                    shutil.move(sp, old_share)
+        def put(rel, h):
+            index[rel] = {"n": top + 1, "h": h, "by": host, "t": _now()}
+
+        # 2) 이 PC 의 변경을 올린다
+        for rel in sorted(changes):
+            cat, name = rel.split("/", 1)
+            sp = samples.sample_dir(cat, name, sroot)
+            old_share = os.path.join(sroot, "_old", cat, "%s_%s" % (name, stamp))
+            h = changes[rel]
+            try:
+                if h is None:
+                    if rel not in index:
+                        continue                        # 공유에 원래 없던 것 (올리기 전에 지움)
+                    if os.path.isdir(sp):
+                        os.makedirs(os.path.dirname(old_share), exist_ok=True)
+                        shutil.move(sp, old_share)
+                    put(rel, None)
                     rep.deleted_share.append(rel)
-                now = samples.fingerprint(lp) if os.path.isdir(lp) else None
-                if now:
-                    state["specs"][rel] = now
                 else:
-                    state["specs"].pop(rel, None)
+                    if samples.fingerprint(sp) != h:
+                        _copy_dir_replace(samples.sample_dir(cat, name), sp,
+                                          old_share if os.path.isdir(sp) else None)
+                    put(rel, h)
+                    rep.uploaded.append(rel)
+                dirty = True
             except (OSError, samples.SampleError) as e:
                 rep.failed.append((rel, str(e)))
+
+        # 목록에 없는데 공유 폴더에만 있는 견본 (관리자가 직접 넣은 것) -> 새 견본으로 목록에 올림
+        for cat in samples.CATEGORIES:
+            for name in samples.list_samples(cat, sroot):
+                rel = "%s/%s" % (cat, name)
+                if rel not in index:
+                    h = samples.fingerprint(samples.sample_dir(cat, name, sroot))
+                    if h:
+                        put(rel, h)
+                        dirty = True
+
+        # 3) 목록을 이 PC 와 공유 폴더에 적용
+        for rel, e in sorted(index.items()):
+            cat, name = rel.split("/", 1)
+            lp, sp = samples.sample_dir(cat, name), samples.sample_dir(cat, name, sroot)
+            try:
+                if e.get("h") is None:          # 삭제됨
+                    if os.path.isdir(sp):       # 옛 패키지 복사 등으로 되살아난 폴더는 치운다
+                        old_share = os.path.join(sroot, "_old", cat, "%s_%s" % (name, stamp))
+                        os.makedirs(os.path.dirname(old_share), exist_ok=True)
+                        shutil.move(sp, old_share)
+                    if os.path.isdir(lp):
+                        samples.delete_sample(cat, name, backup_root)
+                        rep.deleted_local.append(rel)
+                    continue
+                sh = samples.fingerprint(sp) if os.path.isdir(sp) else None
+                if sh != e["h"]:
+                    lh = samples.fingerprint(lp) if os.path.isdir(lp) else None
+                    if lh == e["h"]:            # 공유 폴더 내용이 목록과 다름 -> 이 PC 것으로 복구
+                        _copy_dir_replace(lp, sp, None)
+                        continue
+                    if sh is None:
+                        rep.failed.append((rel, "공유 폴더에 견본 내용이 없습니다"))
+                        continue
+                    e.update(h=sh)              # 누가 공유 폴더 내용을 직접 바꿈 -> 그 내용을 따른다
+                    dirty = True
+                if (samples.fingerprint(lp) if os.path.isdir(lp) else None) != e["h"]:
+                    _copy_dir_replace(sp, lp, os.path.join(bdir, cat, name) if os.path.isdir(lp) else None)
+                    rep.downloaded.append(rel)
+            except (OSError, samples.SampleError) as ex:
+                rep.failed.append((rel, str(ex)))
+
+        if dirty:
+            tmp = ipath + ".tmp-" + host
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"map": index, "updated": _now(), "by": host}, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, ipath)
+    finally:
+        try:
+            lock.unlink()
+        except OSError:
+            pass
+
+    # 4) 실패한 견본은 '맞춘 지문' 을 갱신하지 않아 다음에 다시 시도한다
+    failed = {r for r, _e in rep.failed}
+    new_base = {rel: h for rel, h in _local_fps().items() if rel not in failed}
+    for rel in failed:
+        if rel in base:
+            new_base[rel] = base[rel]
+    state["specs"] = new_base
+    state["specs_synced"] = True
+    _sync_files(share, state, bdir, rep)
+    save_state(state)
+    return rep
+
+
+def _now():
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def _sync_files(share, state, bdir, rep):
+    """매핑/언어 파일: 공유본이 바뀌었으면 받는다 (관리자가 공유 폴더에 올리는 파일)."""
     for sub, fn in SYNC_FILES:
         sp = os.path.join(share, sub, fn)
         if not os.path.isfile(sp):
@@ -285,8 +385,6 @@ def auto_sync(share, backup_root, state=None):
             state["files"][rel] = sh
         except OSError as e:
             rep.failed.append((rel, str(e)))
-    save_state(state)
-    return rep
 
 
 def receive_from_folder(root, backup_root):

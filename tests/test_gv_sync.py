@@ -65,3 +65,33 @@ def test_admin_password_reset_reaches_all_pcs():
     s.reset_key(d, "password")
     s.sync(a, d, "A", now="2000-01-01T00:00:00")
     assert "password" not in a
+
+
+def test_clock_skew_does_not_revert_newer_change():
+    """시계가 늦은 PC 에서 나중에 바꾼 값도 이겨야 한다 (창 크기가 다른 PC 에 안 가고 되돌아가던 문제)."""
+    d = tempfile.mkdtemp()
+    a, b = cfg_with(["Top"]), cfg_with(["Top"])
+    s.sync(a, d, "A", now="2026-01-01T10:00:00")
+    s.sync(b, d, "B", now="2026-01-01T10:00:00")
+    b["window"] = {"w": 1000, "h": 700, "locked": False}            # B 시계는 빠름 (12:00)
+    s.sync(b, d, "B", now="2026-01-01T12:00:00")
+    s.sync(a, d, "A", now="2026-01-01T09:00:00")
+    assert a["window"]["w"] == 1000
+    a["window"] = {"w": 1600, "h": 900, "locked": True}             # 그 뒤 A(시계 느림, 09:01)에서 바꿈
+    assert s.sync(a, d, "A", now="2026-01-01T09:01:00") == "ok"
+    assert a["window"]["w"] == 1600                                 # 되돌아가지 않음
+    s.sync(b, d, "B", now="2026-01-01T12:05:00")
+    assert b["window"] == {"w": 1600, "h": 900, "locked": True}     # B 에도 반영
+
+
+def test_offline_change_is_kept_until_next_connection():
+    d = tempfile.mkdtemp()
+    a = cfg_with(["Top"])
+    s.sync(a, d, "A")
+    a["window"] = {"w": 1200, "h": 800, "locked": False}
+    assert s.sync(a, str(Path(d) / "missing"), "A") == "offline"
+    assert a["sync"]["pending"]["window"]["w"] == 1200               # 올릴 것으로 남아 있음
+    assert s.sync(a, d, "A") == "ok" and not a["sync"]["pending"]
+    b = cfg_with(["Top"])
+    s.sync(b, d, "B")
+    assert b["window"]["w"] == 1200

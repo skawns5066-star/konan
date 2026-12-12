@@ -521,3 +521,69 @@ def test_default_sample_registered(home, tmp_path, monkeypatch):
     assert samples.ensure_default_sample() == "기본 견본"
     assert samples.ensure_default_sample() is None
     assert samples.read_meta(samples.CAT_CORRECT, "기본 견본")["origin"] == "default"
+
+
+def test_rename_and_delete_reach_every_pc_and_never_come_back(monkeypatch, tmp_path):
+    """현장 오류: 이름변경했는데 다른 PC 에는 '추가' 로 보이거나 아예 반영 안 됨."""
+    C = samples.CAT_CORRECT
+    share = str(tmp_path / "share")
+    sroot = os.path.join(share, "specs")
+    pcs = {}
+    for name in ("A", "B", "OFF"):                    # 세 PC 모두 같은 견본 S1 으로 시작
+        pcs[name] = _as_pc(monkeypatch, tmp_path, name)
+        make_side(samples.sample_dir(C, "S1"), "TOP")
+        sync.auto_sync(share, pcs[name], host=name)
+
+    # A 에서 이름변경 S1 -> S2
+    _as_pc(monkeypatch, tmp_path, "A")
+    samples.rename_sample(C, "S1", "S2")
+    sync.auto_sync(share, pcs["A"], host="A")
+    # B: 옛 이름은 지워지고 새 이름만 (추가로 보이지 않음)
+    _as_pc(monkeypatch, tmp_path, "B")
+    sync.auto_sync(share, pcs["B"], host="B")
+    assert samples.list_samples(C) == ["S2"]
+    # 꺼져 있던 PC 가 나중에 켜져도 S1 을 되살리지 않고 S2 로 바뀜
+    _as_pc(monkeypatch, tmp_path, "OFF")
+    sync.auto_sync(share, pcs["OFF"], host="OFF")
+    assert samples.list_samples(C) == ["S2"]
+    assert samples.list_samples(C, sroot) == ["S2"]
+    # 누가 옛 패키지/옛 폴더를 공유 폴더에 복사해서 S1 이 다시 생겨도 치워진다
+    make_side(samples.sample_dir(C, "S1", sroot), "TOP")
+    sync.auto_sync(share, pcs["OFF"], host="OFF")
+    assert samples.list_samples(C, sroot) == ["S2"] and samples.list_samples(C) == ["S2"]
+    # 새로 설치한 PC 의 기본 견본(같은 이름 S1)도 되살아나지 않는다
+    bk = _as_pc(monkeypatch, tmp_path, "NEWPC")
+    make_side(samples.sample_dir(C, "S1"), "TOP")
+    sync.auto_sync(share, bk, host="NEWPC")
+    assert samples.list_samples(C) == ["S2"]
+    # 삭제도 같다: B 에서 S2 삭제 -> 모두에서 사라짐
+    _as_pc(monkeypatch, tmp_path, "B")
+    samples.delete_sample(C, "S2", pcs["B"])
+    sync.auto_sync(share, pcs["B"], host="B")
+    for name in ("A", "OFF"):
+        _as_pc(monkeypatch, tmp_path, name)
+        sync.auto_sync(share, pcs[name], host=name)
+        assert samples.list_samples(C) == []
+    # 지운 이름으로 다시 추가하면 살아난다
+    make_side(samples.sample_dir(C, "S2"), "TOP")
+    assert sync.auto_sync(share, pcs["OFF"], host="OFF").uploaded == [C + "/S2"]
+    _as_pc(monkeypatch, tmp_path, "B")
+    sync.auto_sync(share, pcs["B"], host="B")
+    assert samples.list_samples(C) == ["S2"]
+
+
+def test_sample_sync_last_upload_wins_regardless_of_clock(monkeypatch, tmp_path):
+    C = samples.CAT_CORRECT
+    share = str(tmp_path / "share")
+    a = _as_pc(monkeypatch, tmp_path, "A")
+    make_side(samples.sample_dir(C, "S"), "TOP")
+    sync.auto_sync(share, a, host="A")
+    b = _as_pc(monkeypatch, tmp_path, "B")
+    sync.auto_sync(share, b, host="B")
+    # B 에서 고침 (B 의 파일 시각은 아주 옛날로) -> 그래도 B 가 나중에 올렸으므로 B 것이 이긴다
+    write(_spec(C, "S"), SPEC.replace("40.00000", "77.00000"))
+    os.utime(_spec(C, "S"), (1000, 1000))
+    assert sync.auto_sync(share, b, host="B").uploaded == [C + "/S"]
+    _as_pc(monkeypatch, tmp_path, "A")
+    assert sync.auto_sync(share, a, host="A").downloaded == [C + "/S"]
+    assert b"77.00000" in read(_spec(C, "S"))

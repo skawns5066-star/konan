@@ -1,7 +1,6 @@
 """13대 PC 공통 설정: 비밀번호(초기 7777), 창 크기, 옛 LightGV 설정에서 넘어오기."""
 import json
 import os
-import time
 
 from paramchecker import shared as SH
 from paramchecker.gv import core as gvcore
@@ -44,7 +43,6 @@ def test_password_and_window_reach_other_pcs(monkeypatch, tmp_path):
     assert b.verify_password("9999") and not b.verify_password("7777")
     assert b.window() == {"w": 1280, "h": 800, "locked": True}
 
-    time.sleep(1.1)                                      # 기록 시각은 초 단위
     b.set_window(1600, 900, False)                       # 나중에 바꾼 값이 이긴다
     monkeypatch.setenv("PARAMCHECKER_HOME", str(tmp_path / "pcA"))
     assert a.sync() == "ok"
@@ -81,7 +79,6 @@ def test_reset_password_reaches_other_pcs(monkeypatch, tmp_path):
     b = pc(monkeypatch, tmp_path, "pcB", share)
     b.sync()
     assert b.verify_password("1111")
-    time.sleep(1.1)
     assert b.reset_password() == "ok"                   # 잊어버린 PC 에서 초기화
     monkeypatch.setenv("PARAMCHECKER_HOME", str(tmp_path / "pcA"))
     a.sync()

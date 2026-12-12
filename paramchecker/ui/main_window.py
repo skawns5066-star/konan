@@ -2,6 +2,7 @@
 
 파라미터 체크: ① 모델명 → ② TOP/BOTTOM → ③ 견본 선택 → [체크] → 결과 팝업(선택 후 [정확한 파라미터로 수정]), ④ 과검 발생.
 """
+import json
 import os
 import shutil
 import subprocess
@@ -120,10 +121,14 @@ class MainWindow(QMainWindow):
         self.check_time = None
         self.result_dlg = None
         self._threads = []
-        self.sync_timer = QTimer(self)               # 5분마다 견본 자동 동기화 (다른 PC 에서 바꾼 것 받기)
-        self.sync_timer.setInterval(5 * 60 * 1000)
+        self.sync_timer = QTimer(self)               # 2분마다 견본 자동 동기화 (다른 PC 에서 바꾼 것 받기)
+        self.sync_timer.setInterval(2 * 60 * 1000)
         self.sync_timer.timeout.connect(self.periodic_sync)
         self.sync_timer.start()
+        self.settings_timer = QTimer(self)           # 1분마다 공통 설정(비밀번호, 창 크기, GV 항목) 동기화
+        self.settings_timer.setInterval(60 * 1000)
+        self.settings_timer.timeout.connect(self.periodic_settings_sync)
+        self.settings_timer.start()
         logger.set_context(self.pc_log_text())
         self.build_ui()
         self.apply_window(first=True)
@@ -168,9 +173,17 @@ class MainWindow(QMainWindow):
         if self.shared.window() != getattr(self, "_applied_window", None):
             self.apply_window()          # 다른 PC 에서 창 크기를 바꿨으면 바로 적용
 
-    def sync_shared(self):
+    def periodic_settings_sync(self):
+        """켜져 있는 동안에도 다른 PC 에서 바꾼 창 크기/비밀번호/GV 항목을 받는다 (예전에는 시작할 때와
+        GV 메인 화면으로 돌아올 때만 맞춰서, 켜져 있는 PC 에는 창 크기가 반영되지 않았다)."""
+        if QApplication.activeModalWidget() is not None:
+            return                       # 창(설정, 비밀번호 입력 등)이 떠 있으면 다음 차례에
+        before = json.dumps(self.shared.cfg.get("item_list"), sort_keys=True, ensure_ascii=False)
         self.shared.sync()
-        self.update_sync_label()
+        self.update_sync_label()         # 창 크기가 바뀌었으면 여기서 바로 적용
+        after = json.dumps(self.shared.cfg.get("item_list"), sort_keys=True, ensure_ascii=False)
+        if before != after and self.gv_page.on_main_page():
+            self.gv_page.show_main(sync=False)       # GV 항목 목록 새로 고침
 
     # ---------------------------------------------------------------- 정보
     def station_text(self):
@@ -584,8 +597,14 @@ class MainWindow(QMainWindow):
 
     def open_relax(self):
         OD.RelaxDialog(self).exec()
+        self.mark_check_stale()
+
+    def mark_check_stale(self):
+        """과검 발생 / 백업 복원 창을 닫은 뒤: 파일이 바뀌었을 수 있으므로 지난 체크 결과만 지운다.
+        결과 팝업은 사용자가 [체크] 를 눌렀을 때만 뜬다 (여기서 다시 체크하거나 팝업을 띄우지 않는다)."""
         if self.check is not None:
-            self.on_check()
+            self.check = None
+            self.update_last_result()
 
     # ---------------------------------------------------------------- 도구
     def open_logs(self):
@@ -603,8 +622,7 @@ class MainWindow(QMainWindow):
             message(self, "warn", t("warn_title"), getattr(self, "target_err", None) or t("need_model"))
             return
         OD.RestoreDialog(self, self.cfg, self.target[1], self.target[2]).exec()
-        if self.check is not None:
-            self.on_check()
+        self.mark_check_stale()
 
     def open_settings(self):
         from .common import require_password
@@ -629,7 +647,7 @@ class MainWindow(QMainWindow):
         self.start_share_worker(root, check_update=True, mode="usb" if usb else "share", manual=manual)
 
     def sync_samples(self):
-        """견본을 바꾼 직후 / 5분마다: 공유 폴더와 견본 자동 동기화 (업데이트 확인은 안 함)."""
+        """견본을 바꾼 직후 / 2분마다: 공유 폴더와 견본 자동 동기화 (업데이트 확인은 안 함)."""
         root = config.share_root(self.cfg)
         if root:
             self.start_share_worker(root, check_update=False, mode="share", manual=False)
@@ -669,7 +687,9 @@ class MainWindow(QMainWindow):
             self.set_spec_sync_text(t("spec_sync_offline"), ORANGE)
             return
         rep = res["sync"]
-        if rep is not None:
+        if rep is not None and rep.busy:
+            QTimer.singleShot(15000, self.sync_samples)     # 다른 PC 가 동기화 중 -> 15초 뒤 다시
+        elif rep is not None:
             self.after_spec_sync(rep, res["mode"])
         if res["mode"] == "share" and getattr(self, "_sync_again", False):
             self._sync_again = False
