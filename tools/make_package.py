@@ -2,7 +2,7 @@
 
   dist\\ParamChecker\\                     PC 에 처음 설치할 폴더 (exe 2개 + version.txt + CHANGELOG.md)
   dist\\update_package\\ParamChecker\\     공유 폴더(\\\\192.168.0.5\\Pixel\\konan\\) 에 그대로 올릴 폴더
-      app\\ mapping\\ lang\\ specs\\
+      app\\ mapping\\ lang\\   (견본은 넣지 않음: PC 들이 자동 동기화)
 """
 import os
 import shutil
@@ -48,15 +48,9 @@ def main():
             shutil.copy2(p, d)
     copy_tree_files(os.path.join(HERE, "resources", "mapping"), os.path.join(pkg, "mapping"), {".xml"})
     copy_tree_files(os.path.join(HERE, "resources", "lang"), os.path.join(pkg, "lang"), {".json"})
-    share_specs = os.path.join(HERE, "share_specs")      # 공유할 견본을 여기 두면 패키지에 들어간다
-    if os.path.isdir(share_specs):
-        shutil.copytree(share_specs, os.path.join(pkg, "specs"))
-    else:
-        # 기본 견본(resources\\defaults\\TOP.zip, BOTTOM.zip)을 공유용 '기본 견본' 으로 넣는다
-        from paramchecker import samples
-        for cat in (samples.CAT_CORRECT, samples.CAT_RELAX):
-            os.makedirs(os.path.join(pkg, "specs", cat))
-        samples.import_default_zips(root=os.path.join(pkg, "specs"))
+    # 견본(specs)은 넣지 않는다: 각 PC 가 공유 폴더와 견본을 자동 동기화하므로, 패키지에 견본을 넣어
+    # 공유 폴더에 덮어쓰면 다른 PC 에서 고쳐 둔 견본이 옛 것으로 되돌아갈 수 있다.
+    # (처음 PC 가 켜질 때 그 PC 의 '기본 견본' 이 공유 폴더에 자동으로 올라간다)
     print("버전 %s" % __version__)
     print("설치본      : %s" % inst)
     print("업데이트 폴더: %s" % pkg)
