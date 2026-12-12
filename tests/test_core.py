@@ -489,7 +489,7 @@ def test_probe_error_message(tmp_path):
         sync.probe("")
 
 
-def test_updater_replaces_and_rolls_back(tmp_path):
+def test_updater_replaces_and_rolls_back(tmp_path, monkeypatch):
     import updater
     app = tmp_path / "app"
     write(str(app / "ParamChecker.exe"), "OLD")
@@ -500,6 +500,9 @@ def test_updater_replaces_and_rolls_back(tmp_path):
     assert rc == 0 and read(str(app / "ParamChecker.exe")) == b"NEW"
     assert [f for f in os.listdir(str(tmp_path / "bk")) if f.startswith("ParamChecker_1.0.0_")]
     # selftest 실패 -> 이전 exe 로 복구
+    # 가짜 exe(글자 파일)를 정말 실행하면 Windows 가 '지원되지 않는 16비트 응용 프로그램' 창을 띄우므로
+    # 실행하지 않고 '확인 실패' 결과만 돌려준다
+    monkeypatch.setattr(updater, "selftest", lambda exe: (False, "가짜 exe (테스트)"))
     write(str(tmp_path / "stage2" / "ParamChecker.exe"), "BROKEN")
     rc = updater.main(["--target", str(app / "ParamChecker.exe"), "--new", str(tmp_path / "stage2" / "ParamChecker.exe"),
                        "--backup", str(tmp_path / "bk"), "--logs", str(tmp_path / "logs"),
